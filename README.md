@@ -52,6 +52,10 @@ IRODORI_ENGINE_URL=http://192.168.1.100:7861 PORT=3000 ./target/release/irodori-
 | `LOG_LEVEL` | サーバー | `info` | `off`・`error`・`warn`・`info`・`debug`・`trace` |
 | `IRODORI_ENGINE_URL` | サーバー | `http://127.0.0.1:7861` | 推論エンジンの URL |
 | `IRODORI_ENGINE_PORT` | エンジン | `7861` | エンジンが待ち受けるポート |
+| `IRODORI_IDLE_UNLOAD_SECONDS` | エンジン | `60` | 生成後に待機が続いたら自動で VRAM を解放する秒数 (`0` で毎回即解放、`off` で無効) |
+| `COMFY_ROUTER_URL` | エンジン | 未設定 | 設定時は推論の前後で `comfy-router` の GPU リースを取得・解放して GPU を共有する |
+| `COMFY_ROUTER_GPU_GROUP` | エンジン | `rtx3060` | リース対象の `gpu_group` 名 |
+| `IRODORI_ENGINE_SELF_URL` | エンジン | `http://127.0.0.1:<PORT>/unload` | `comfy-router` へ通知する解放コールバック URL (`off` で省略) |
 
 推論中にエンジンが出したログ (upstream のログや例外) は応答に載り、呼び出したサーバーのログに書かれます。
 エンジン自体が落ちた原因は、エンジンを動かすマシンの標準エラー (systemd なら journal) に残ります。

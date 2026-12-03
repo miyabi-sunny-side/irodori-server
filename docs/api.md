@@ -221,7 +221,8 @@ curl -X POST http://<host>:<port>/api/speech -H 'content-type: application/json'
 | --- | --- | --- |
 | `/info` | `{}` | `{"devices", "precisions", "cuda_capability", "max_candidates", "emojis": [{"emoji", "label", "description"}]}` |
 | `/generate` | `{"params": {...}, "references": [{"format": "wav", "data": "<base64>"}]}` | `{"wavs": ["<base64>", ...], "seed": "42", "log": "<実行記録>"}` |
-| `/unload` | `{}` | `{}` |
+| `/unload` | `{}` | `{}` (キャッシュ破棄＋`torch.cuda.empty_cache()` で VRAM を解放) |
+| `/free` | `{}` | `{}` (`/unload` のエイリアス) |
 
 - 応答には常に `ok` (真偽値) と `engine_log` (その要求の処理中にエンジンが出したログ) が付きます。
 - 失敗時は `500` と `{"ok": false, "error_type": "ValueError", "error": "...", "trace": "<Python の traceback>"}` です。
