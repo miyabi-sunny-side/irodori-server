@@ -10,9 +10,12 @@ pub mod backend;
 pub mod cli;
 pub mod config;
 pub mod db;
+pub mod db_queue;
 pub mod dictionary;
 pub mod engine;
 pub mod generation;
+pub mod queue;
+pub mod queue_api;
 pub mod script;
 
 use std::{
@@ -109,6 +112,7 @@ struct Inner {
     data_dir: PathBuf,
     engine: Arc<Engine>,
     backends: BackendRegistry,
+    queue: Arc<queue::QueueControl>,
     info: tokio::sync::Mutex<Option<(Runtime, Vec<Value>)>>,
     /// The script's generation run lives in memory; each card's audio is recorded as it finishes.
     job: Mutex<Option<ScriptJob>>,
@@ -158,6 +162,10 @@ impl AppState {
             };
             db.put_script(0, &serde_json::to_string(&first)?)?;
         }
+        let recovered = db.recover_interrupted_takes()?;
+        if recovered > 0 {
+            tracing::info!(recovered, "re-queued interrupted takes from previous run");
+        }
         let engine = Arc::new(config.engine);
         let backends = BackendRegistry::new(
             config.irodori_enabled.then(|| Arc::clone(&engine)),
@@ -168,6 +176,7 @@ impl AppState {
             data_dir: config.data_dir,
             engine,
             backends,
+            queue: Arc::new(queue::QueueControl::new()),
             info: tokio::sync::Mutex::new(None),
             job: Mutex::new(None),
         })))
@@ -213,6 +222,14 @@ impl AppState {
             .job
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn queue(&self) -> &Arc<queue::QueueControl> {
+        &self.0.queue
+    }
+
+    pub fn start_queue_worker(&self) {
+        queue::spawn_worker(self.clone());
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Db> {
@@ -274,6 +291,36 @@ pub fn app(state: AppState) -> Router {
         .route("/dictionary", get(get_dictionary).put(put_dictionary))
         .route("/dictionary/preview", post(preview_dictionary))
         .route("/dictionary/{word}", delete(delete_dictionary))
+        .route(
+            "/labels",
+            get(queue_api::list_labels).post(queue_api::create_label),
+        )
+        .route("/labels/order", put(queue_api::reorder_labels))
+        .route(
+            "/labels/{id}",
+            patch(queue_api::rename_label).delete(queue_api::delete_label),
+        )
+        .route(
+            "/jobs",
+            get(queue_api::list_jobs).post(queue_api::create_job),
+        )
+        .route(
+            "/jobs/{id}",
+            get(queue_api::get_job).delete(queue_api::delete_job),
+        )
+        .route("/jobs/{id}/takes", post(queue_api::add_takes))
+        .route("/jobs/{id}/adopt", post(queue_api::adopt_take))
+        .route("/jobs/{id}/settle", post(queue_api::settle_job))
+        .route("/takes/{id}", delete(queue_api::delete_take))
+        .route("/takes/{id}/cancel", post(queue_api::cancel_take))
+        .route("/takes/{id}/retake", post(queue_api::retake))
+        .route("/takes/{id}/favorite", put(queue_api::set_take_favorite))
+        .route(
+            "/hold",
+            get(queue_api::get_hold)
+                .put(queue_api::put_hold)
+                .delete(queue_api::delete_hold),
+        )
         .route("/unload", post(unload))
         .fallback(api_not_found)
         .with_state(state);
@@ -401,12 +448,26 @@ async fn generate(
 }
 
 /// One WAV for scripts such as video production: a single candidate, recorded like any other.
+/// Coordinates with the queue's GPU gate and respects active `/api/hold`.
 async fn speech(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Response> {
     let mut request = parse_request(body)?;
     request.num_candidates = 1;
-    let (generations, _) = tokio::spawn(run_generation(state.clone(), request))
-        .await
-        .map_err(AppError::internal)??;
+    if let Some(hold) = queue::active_hold(&state)? {
+        return Err(AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("キューが一時停止中です（{}）。", hold.by),
+        ));
+    }
+    let (generations, _) = tokio::spawn({
+        let state = state.clone();
+        async move {
+            let queue = Arc::clone(state.queue());
+            let _gpu = queue.lock_gpu().await;
+            run_generation(state, request).await
+        }
+    })
+    .await
+    .map_err(AppError::internal)??;
     let generation = generations
         .into_iter()
         .next()
@@ -469,7 +530,15 @@ fn apply_voice_defaults(
 
 async fn run_generation(
     state: AppState,
+    request: GenerateRequest,
+) -> ApiResult<(Vec<Generation>, String)> {
+    run_generation_in_label(state, request, "default".to_owned()).await
+}
+
+pub(crate) async fn run_generation_in_label(
+    state: AppState,
     mut request: GenerateRequest,
+    label_id: String,
 ) -> ApiResult<(Vec<Generation>, String)> {
     let data = state.0.data_dir.clone();
     let (engine_id, text_applied, references, character) = {
@@ -534,6 +603,7 @@ async fn run_generation(
     let result = synthesize(
         &state,
         &engine_id,
+        &label_id,
         &request,
         &text_applied,
         &references,
@@ -572,6 +642,7 @@ fn validate_generic_request(request: &GenerateRequest) -> ApiResult<()> {
 async fn synthesize(
     state: &AppState,
     engine_id: &str,
+    label_id: &str,
     request: &GenerateRequest,
     text_applied: &str,
     references: &[PathBuf],
@@ -648,6 +719,7 @@ async fn synthesize(
             },
             engine: engine_id.to_owned(),
             model: reply.model.clone(),
+            label_id: label_id.to_owned(),
             seed: reply.seed.clone(),
             speed: request.speed,
             params: serde_json::to_value(request).unwrap_or(Value::Null),
@@ -766,7 +838,7 @@ async fn delete_generation(
 }
 
 /// Removes a file whose record is already gone; a failure is kept in `file_errors`.
-async fn remove_recorded(state: &AppState, path: &str) -> ApiResult<()> {
+pub(crate) async fn remove_recorded(state: &AppState, path: &str) -> ApiResult<()> {
     match tokio::fs::remove_file(state.0.data_dir.join(path)).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

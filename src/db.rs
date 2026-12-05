@@ -108,10 +108,121 @@ ALTER TABLE generations ADD COLUMN engine TEXT NOT NULL DEFAULT 'irodori';
 PRAGMA user_version = 5;
 ";
 
-/// Bulk deletion keeps favourites, generations registered as voices and script audio.
+/// Version 6: labels, async jobs & multi-takes, and persistent queue hold.
+const MIGRATE_V6: &str = "
+CREATE TABLE labels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO labels (id, name, position, created_at)
+    VALUES ('default', '既定', 0, '2026-01-01T00:00:00Z');
+ALTER TABLE generations ADD COLUMN label_id TEXT NOT NULL DEFAULT 'default';
+CREATE TABLE jobs (
+    id TEXT PRIMARY KEY,
+    label_id TEXT NOT NULL DEFAULT 'default',
+    created_at TEXT NOT NULL,
+    text TEXT NOT NULL,
+    voice_id INTEGER,
+    character TEXT,
+    mode TEXT NOT NULL DEFAULT 'design',
+    caption TEXT NOT NULL DEFAULT '',
+    reference_ids TEXT NOT NULL DEFAULT '[]',
+    source_generation_id INTEGER,
+    dictionary_enabled INTEGER NOT NULL DEFAULT 1,
+    speed REAL NOT NULL DEFAULT 1.0,
+    silence REAL NOT NULL DEFAULT 0.0,
+    base_params TEXT NOT NULL DEFAULT '{}',
+    adopted_take_id TEXT
+);
+CREATE TABLE takes (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    model TEXT NOT NULL,
+    preset_id TEXT NOT NULL DEFAULT '',
+    seed TEXT,
+    params TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued',
+    error TEXT NOT NULL DEFAULT '',
+    generation_id INTEGER,
+    favorite INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_takes_job_id ON takes(job_id, position);
+CREATE INDEX idx_takes_status ON takes(status, created_at);
+CREATE TABLE queue_hold (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    by TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL,
+    until TEXT
+);
+PRAGMA user_version = 6;
+";
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Label {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+    pub created_at: String,
+    pub job_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TakeRecord {
+    pub id: String,
+    pub job_id: String,
+    pub position: i64,
+    pub created_at: String,
+    pub engine: String,
+    pub model: String,
+    pub preset_id: String,
+    pub seed: Option<String>,
+    pub params: Value,
+    pub status: String,
+    pub error: String,
+    pub generation_id: Option<i64>,
+    pub audio_url: Option<String>,
+    pub favorite: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct JobRecord {
+    pub id: String,
+    pub label_id: String,
+    pub created_at: String,
+    pub text: String,
+    pub voice_id: Option<i64>,
+    pub character: Option<String>,
+    pub mode: String,
+    pub caption: String,
+    pub reference_ids: Vec<i64>,
+    pub source_generation_id: Option<i64>,
+    pub dictionary_enabled: bool,
+    pub speed: f64,
+    pub silence: f64,
+    pub base_params: Value,
+    pub adopted_take_id: Option<String>,
+    pub takes: Vec<TakeRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct HoldRecord {
+    pub by: String,
+    pub reason: String,
+    pub since: String,
+    pub until: Option<String>,
+}
+
+/// Bulk deletion keeps favourites, generations registered as voices, adopted takes and script audio.
 const DELETABLE: &str = "favorite = 0
     AND NOT EXISTS (SELECT 1 FROM voices v WHERE v.source_generation_id = generations.id AND v.deleted = 0)
-    AND NOT EXISTS (SELECT 1 FROM script_results s WHERE s.generation_id = generations.id)";
+    AND NOT EXISTS (SELECT 1 FROM script_results s WHERE s.generation_id = generations.id)
+    AND NOT EXISTS (SELECT 1 FROM takes t JOIN jobs j ON j.adopted_take_id = t.id WHERE t.generation_id = generations.id)";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Generation {
@@ -126,6 +237,7 @@ pub struct Generation {
     pub reference_ids: Vec<i64>,
     pub engine: String,
     pub model: String,
+    pub label_id: String,
     pub seed: Option<String>,
     pub speed: f64,
     pub params: Value,
@@ -227,6 +339,13 @@ pub fn migrate_legacy_database(
 }
 
 impl Db {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.0
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.0
+    }
     /// Opens the database. A new database imports the phase-1 dictionary JSON once;
     /// the JSON file itself is never modified.
     pub fn open(path: &Path, legacy_dictionary: &Path) -> rusqlite::Result<Self> {
@@ -250,6 +369,7 @@ impl Db {
             (3, MIGRATE_V3),
             (4, MIGRATE_V4),
             (5, MIGRATE_V5),
+            (6, MIGRATE_V6),
         ] {
             if version < target {
                 let tx = conn.transaction()?;
@@ -342,10 +462,15 @@ impl Db {
             } else {
                 row.engine.as_str()
             };
+            let label_id = if row.label_id.is_empty() {
+                "default"
+            } else {
+                row.label_id.as_str()
+            };
             tx.execute(
                 "INSERT INTO generations (batch, candidate, created_at, text, text_applied, mode, caption,
-                 reference_ids, engine, model, seed, speed, params, log, path, character, voice_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 reference_ids, engine, model, seed, speed, params, log, path, character, voice_id, label_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     row.batch,
                     row.candidate,
@@ -364,12 +489,14 @@ impl Db {
                     row.path,
                     row.character,
                     row.voice_id,
+                    label_id,
                 ],
             )?;
             let id = tx.last_insert_rowid();
             saved.push(Generation {
                 id,
                 engine: engine.to_owned(),
+                label_id: label_id.to_owned(),
                 audio_url: audio_url(id),
                 saved: false,
                 favorite: false,
@@ -621,7 +748,7 @@ const SELECT_GENERATION: &str =
     EXISTS (SELECT 1 FROM voices v WHERE v.source_generation_id = generations.id AND v.deleted = 0),
     character, favorite, voice_id,
     EXISTS (SELECT 1 FROM script_results s WHERE s.generation_id = generations.id),
-    engine
+    engine, label_id
     FROM generations";
 
 const SELECT_VOICE: &str = "SELECT id, created_at, name, model, caption, source_generation_id, revision, path, engine, preset_id, engine_params FROM voices";
@@ -667,6 +794,7 @@ fn generation_row(row: &rusqlite::Row) -> rusqlite::Result<Generation> {
         reference_ids: serde_json::from_value(json(8)?).unwrap_or_default(),
         engine: row.get(20)?,
         model: row.get(9)?,
+        label_id: row.get(21)?,
         seed: row.get(10)?,
         speed: row.get(11)?,
         params: json(12)?,
@@ -712,6 +840,7 @@ mod tests {
             reference_ids: vec![2, 1],
             engine: "irodori".into(),
             model: "Aratako/Irodori-TTS-v4.1-Small".into(),
+            label_id: "default".into(),
             seed: Some("18446744073709551615".into()),
             speed: 1.25,
             params: serde_json::json!({"num_steps": 8}),
@@ -847,7 +976,7 @@ mod tests {
         let version: i64 =
             db.0.pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 
     /// A version 3 database as the previous release left it.

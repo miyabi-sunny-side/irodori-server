@@ -79,6 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(bind_addr).await?;
     info!(%bind_addr, state = %state_dir.display(), "server listening");
 
+    state.start_queue_worker();
     tokio::spawn({
         let state = state.clone();
         async move { state.warm_up().await }
