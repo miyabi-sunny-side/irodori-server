@@ -213,7 +213,7 @@ curl -X POST http://<host>:<port>/api/speech -H 'content-type: application/json'
 
 ## 推論エンジン
 
-`irodori_engine.py` が `0.0.0.0:${IRODORI_ENGINE_PORT:-7861}` で受ける、irodori-server 向けの内部 API です。
+`irodori_engine.py` が `0.0.0.0:${IRODORI_ENGINE_PORT:-7861}` で受ける、voice-desk 向けの内部 API です。
 サーバーは `IRODORI_ENGINE_URL` (既定 `http://127.0.0.1:7861`) へ送ります。認証はありません (level-1)。
 要求はすべて JSON の `POST` で、エンジンは 1 件ずつ順に処理します。
 

@@ -179,6 +179,30 @@ pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// Copies a legacy `irodori.sqlite3` database (including any uncheckpointed WAL pages) into
+/// `target` via an atomic temporary file and `VACUUM INTO`, leaving the legacy file intact.
+pub fn migrate_legacy_database(
+    legacy: &Path,
+    target: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let partial = target.with_extension("sqlite3.migrating");
+    let _ = std::fs::remove_file(&partial);
+    let conn = Connection::open(legacy)?;
+    let escaped = partial
+        .to_str()
+        .ok_or("database path must be valid UTF-8")?
+        .replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{escaped}';"))?;
+    drop(conn);
+    std::fs::rename(&partial, target)?;
+    tracing::info!(
+        from = %legacy.display(),
+        to = %target.display(),
+        "migrated legacy SQLite database"
+    );
+    Ok(())
+}
+
 impl Db {
     /// Opens the database. A new database imports the phase-1 dictionary JSON once;
     /// the JSON file itself is never modified.

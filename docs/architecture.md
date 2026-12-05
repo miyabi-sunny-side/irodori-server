@@ -1,10 +1,10 @@
 # 構成
 
-irodori-server は Rust (axum) のサーバーと Svelte 5 の画面、推論を担う Python の推論エンジンでできています。
+voice-desk は Rust (axum) のサーバーと Svelte 5 の画面、推論を担う外部 TTS エンジンでできています。
 
 ```text
-ブラウザ ── HTTP ── irodori-server (Rust)
-                     ├─ data/irodori.sqlite3    生成の記録・話者・参照音声・台本・読み辞書
+ブラウザ ── HTTP ── voice-desk (Rust)
+                     ├─ <state>/voice-desk.sqlite3    生成の記録・話者・参照音声・台本・読み辞書
                      ├─ data/audio/*.wav        生成した音声
                      ├─ data/voices/*.wav       話者の参照音声 (WAV に変換した複製)
                      ├─ data/references/*       アップロードした参照音声

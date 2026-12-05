@@ -6,7 +6,9 @@
          the wrong theme. Keep the rules in sync with src/lib/theme.ts. -->
     <script>
       try {
-        var storedTheme = localStorage.getItem("irodori-server:theme");
+        var storedTheme =
+          localStorage.getItem("voice-desk:theme") ||
+          localStorage.getItem("irodori-server:theme");
         if (storedTheme === "dark" || storedTheme === "light") {
           document.documentElement.dataset.theme = storedTheme;
         }
@@ -16,9 +18,9 @@
     <meta name="theme-color" content="#191919" />
     <meta
       name="description"
-      content="Irodori-TTS の音声を作って試聴・保存する管理画面"
+      content="複数の TTS エンジンで音声を作って試聴・比較・台本管理する音声制作スタジオ"
     />
-    <title>irodori-server</title>
+    <title>voice-desk</title>
   </head>
   <body>
     <div id="app"></div>

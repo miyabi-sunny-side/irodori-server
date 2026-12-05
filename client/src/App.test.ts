@@ -69,7 +69,7 @@ describe("App", () => {
 
     const header = screen.getByRole("banner");
     const title = header.querySelector('a[href="/"]');
-    expect(title?.textContent).toContain("irodori-server");
+    expect(title?.textContent).toContain("voice-desk");
     expect(header.querySelectorAll("a, button")).toHaveLength(2);
 
     const subHeader = screen.getByRole("heading", { level: 1 });

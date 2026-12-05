@@ -1,6 +1,6 @@
 ---
 version: alpha
-name: Sumi / irodori-server
+name: Sumi / voice-desk
 description: Irodori-TTSの音声を作って試聴・保存する管理画面のデザイン契約。
 colors:
   primary: "#1d6f5c"
@@ -145,7 +145,7 @@ components:
     size: 18px
 ---
 
-# irodori-server
+# voice-desk
 
 ## Overview
 
@@ -196,7 +196,7 @@ Kinari 5.9:1、Sumi 7.2:1である。surface上の文字ではKinari 5.6:1、Sum
 
 `:root` をSumiの値と `color-scheme: dark` にする。
 `data-theme="light"` でKinari、`data-theme="dark"` でSumiを明示指定する。
-自動では属性と保存キー `irodori-server:theme` を削除し、OSの `prefers-color-scheme` に従う。
+自動では属性と保存キー `voice-desk:theme` を削除し、OSの `prefers-color-scheme` に従う。
 Kinariの明示指定とOS委任は同じSass mixinから出力し、`color-scheme: light` を設定する。
 設定はlocalStorageへ保存し、`index.html` の小さなscriptで初回描画前に適用する。
 
@@ -341,7 +341,7 @@ SVGは24×24、currentColorの2px線、丸い端と角、1.2emとする。
 
 - 状態欄は `role=status` で、通常はmuted、失敗はdangerの文字で示す。
   失敗の原因は利用者向けの文、詳しい実行記録は「実行記録」を開いて確認する。
-- 再生音量はrange (0〜100%、既定75%) で、`irodori-server:playback-volume` に0〜1で保存する。
+- 再生音量はrange (0〜100%、既定75%) で、`voice-desk:playback-volume` に0〜1で保存する。
   音声要素の音量だけを変え、WAVは変えない。
 
 ### 一覧とモーダル

@@ -3,7 +3,8 @@
 import { api, ApiError, type Info } from "./api";
 import { parseVolume } from "./create";
 
-const VOLUME_KEY = "irodori-server:playback-volume";
+const VOLUME_KEY = "voice-desk:playback-volume";
+const LEGACY_VOLUME_KEY = "irodori-server:playback-volume";
 
 export const info = $state<{
   value: Info | null;
@@ -13,7 +14,10 @@ export const info = $state<{
 
 function readVolume(): number {
   try {
-    return parseVolume(window.localStorage.getItem(VOLUME_KEY));
+    return parseVolume(
+      window.localStorage.getItem(VOLUME_KEY) ??
+        window.localStorage.getItem(LEGACY_VOLUME_KEY),
+    );
   } catch {
     return parseVolume(null);
   }

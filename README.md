@@ -1,4 +1,4 @@
-# irodori-server
+# voice-desk
 
 [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の音声合成を、Linux マシンで動かして
 ブラウザから試聴・保存するためのサーバーです。
@@ -20,7 +20,7 @@ Rust のサーバーは、生成した音声を SQLite の記録と WAV ファ�
 - インターネット接続 (初回に Python・ライブラリ・モデルを取得します) と十分なディスク空き容量
 - GPU を使う場合は NVIDIA GPU とドライバー (`nvidia-smi` が動くこと)
 
-## irodori-server の起動
+## voice-desk の起動
 
 ビルドには Rust 1.96 以降と Node.js 24 が要ります。
 
@@ -31,7 +31,7 @@ Rust のサーバーは、生成した音声を SQLite の記録と WAV ファ�
 npm --prefix client ci
 npm --prefix client run build
 cargo build --release
-PORT=3000 ./target/release/irodori-server
+PORT=3000 ./target/release/voice-desk
 ```
 
 `http://<このマシンのアドレス>:3000` をブラウザで開きます。サーバーは `0.0.0.0` で待ち受けます。
@@ -43,7 +43,7 @@ PORT=3000 ./target/release/irodori-server
 別のマシンのエンジンを使うときは、サーバー側に `irodori.sh` の環境は要りません。
 
 ```sh
-IRODORI_ENGINE_URL=http://192.168.1.100:7861 PORT=3000 ./target/release/irodori-server
+IRODORI_ENGINE_URL=http://192.168.1.100:7861 PORT=3000 ./target/release/voice-desk
 ```
 
 | 環境変数 | 対象 | 既定 | 内容 |
@@ -125,12 +125,12 @@ MF は計算回数 4 回で速いモデルです。Large の INT8・INT4 は NVI
 | --- | --- |
 | `Irodori-TTS/` | 固定 revision で取得した Irodori-TTS |
 | `.venv/` | Python 3.11 の環境 |
-| `data/` | irodori-server の記録 (`irodori.sqlite3`)・生成した音声・話者の音声・アップロードした音声 |
+| `data/` | voice-desk の記録 (`irodori.sqlite3`)・生成した音声・話者の音声・アップロードした音声 |
 | `config/` | `backend.txt`・Gradio 版の `reading_dictionary.json` (取り込み元) |
 | `~/.cache/huggingface/` | 音声モデル (Hugging Face の既定の置き場) |
 
 `Irodori-TTS/`・`.venv/`・`data/` と `config/` の生成ファイルは Git で管理しません。
-irodori-server は初回起動時に、Gradio 版の `config/reading_dictionary.json` を読み辞書へ取り込みます。
+voice-desk は初回起動時に、Gradio 版の `config/reading_dictionary.json` を読み辞書へ取り込みます。
 元の JSON は変更しません。
 削除するときはこのフォルダと、必要なら `~/.cache/huggingface/` のモデルを消します。
 
@@ -147,7 +147,7 @@ irodori-server は初回起動時に、Gradio 版の `config/reading_dictionary.
 最初の commit に v1.1 を原本のまま収め、Linux 化の変更は以降の commit にあります。
 その後、画面を Svelte、サーバーを Rust で作り直し、Gradio の画面と起動経路を削除しました。
 v2.0 の話者の登録と台本は、画面の流れ・用語・入力例・生成設定を移植元に揃えて作り直しました。
-v2.0 の通常版と Large 版は別の配布物ですが、話者ごとにモデルを選ぶため、irodori-server は 1 つで両方のモデルを扱います。
+v2.0 の通常版と Large 版は別の配布物ですが、話者ごとにモデルを選ぶため、voice-desk は 1 つで両方のモデルを扱います。
 
 - Windows 用の `Easy_irodori_tts.bat`・`.ps1` を `irodori.sh` に置き換えました。
   uv・git・ffmpeg は OS のものを使い、uv・MinGit・FFmpeg のダウンロードはしません。

@@ -1,11 +1,14 @@
 export type ThemeChoice = "dark" | "light" | "system";
 
 // Derived projects rename this key to `<project>:theme` (DESIGN.md).
-export const THEME_STORAGE_KEY = "irodori-server:theme";
+export const THEME_STORAGE_KEY = "voice-desk:theme";
+const LEGACY_THEME_STORAGE_KEY = "irodori-server:theme";
 
 export function loadTheme(): ThemeChoice {
   try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const stored =
+      window.localStorage.getItem(THEME_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
     if (stored === "dark" || stored === "light") {
       return stored;
     }
@@ -27,6 +30,7 @@ export function saveTheme(choice: ThemeChoice): void {
   try {
     if (choice === "system") {
       window.localStorage.removeItem(THEME_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY);
     } else {
       window.localStorage.setItem(THEME_STORAGE_KEY, choice);
     }

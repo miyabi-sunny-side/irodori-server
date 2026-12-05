@@ -17,7 +17,8 @@ export const MAX_CARD_CHARS = 10_000;
 export const MAX_FILE_BYTES = 7 * 1024 * 1024;
 export const TARGET_SECONDS = 25;
 const LONG_CHARS = 180;
-const FORMAT = "irodori-server-script";
+const FORMAT = "voice-desk-script";
+const LEGACY_FORMAT = "irodori-server-script";
 const EASY_FORMAT = "easy-irodori-input";
 
 type Unit = [raw: string, reading: string];
@@ -245,12 +246,12 @@ export function parseScriptFile(raw: string, voices: Voice[]): ParsedFile {
   }
   if (
     !isObject(data) ||
-    ![FORMAT, EASY_FORMAT].includes(String(data.format)) ||
+    ![FORMAT, LEGACY_FORMAT, EASY_FORMAT].includes(String(data.format)) ||
     data.version !== 1
   ) {
     return invalid;
   }
-  const own = data.format === FORMAT;
+  const own = data.format === FORMAT || data.format === LEGACY_FORMAT;
   const items = data.cards;
   if (!Array.isArray(items) || items.length < 1 || items.length > MAX_CARDS) {
     return { error: `入力済データは1～${MAX_CARDS}枚のセリフにしてください。` };

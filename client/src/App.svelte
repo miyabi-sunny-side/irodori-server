@@ -14,7 +14,7 @@
 </script>
 
 <svelte:head>
-  <title>{title} - irodori-server</title>
+  <title>{title} - voice-desk</title>
 </svelte:head>
 
 <Header />

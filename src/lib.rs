@@ -6,6 +6,8 @@
 )]
 
 pub mod audio;
+pub mod cli;
+pub mod config;
 pub mod db;
 pub mod dictionary;
 pub mod engine;
@@ -62,6 +64,15 @@ impl Config {
             engine: Engine::from_env(),
         }
     }
+
+    /// Files under an explicit state directory and a configured engine URL.
+    pub fn from_state(state_dir: &Path, engine_url: &str, legacy_dictionary: PathBuf) -> Self {
+        Self {
+            data_dir: state_dir.to_path_buf(),
+            legacy_dictionary,
+            engine: Engine::new(engine_url),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -104,10 +115,12 @@ impl AppState {
         for dir in ["audio", "references", "voices", "tmp"] {
             std::fs::create_dir_all(config.data_dir.join(dir))?;
         }
-        let db = Db::open(
-            &config.data_dir.join("irodori.sqlite3"),
-            &config.legacy_dictionary,
-        )?;
+        let db_path = config.data_dir.join("voice-desk.sqlite3");
+        let legacy_db = config.data_dir.join("irodori.sqlite3");
+        if !db_path.exists() && legacy_db.exists() {
+            db::migrate_legacy_database(&legacy_db, &db_path)?;
+        }
+        let db = Db::open(&db_path, &config.legacy_dictionary)?;
         if db.script()?.is_none() {
             let first = Script {
                 cards: vec![script::Card {
@@ -569,7 +582,7 @@ async fn generation_audio(
     let generation = find_generation(&state, id)?;
     let mut response = serve(&state.0.data_dir.join(&generation.path), request).await?;
     if query.download.is_some() {
-        let disposition = format!("attachment; filename=\"irodori-{}.wav\"", generation.id);
+        let disposition = format!("attachment; filename=\"voice-desk-{}.wav\"", generation.id);
         response.headers_mut().insert(
             header::CONTENT_DISPOSITION,
             disposition.parse().expect("ascii header"),

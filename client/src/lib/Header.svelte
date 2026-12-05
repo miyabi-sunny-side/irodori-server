@@ -40,7 +40,7 @@
 <svelte:window {onkeydown} />
 
 <header>
-  <a class="title" href="/">irodori-server</a>
+  <a class="title" href="/">voice-desk</a>
   <div class="menu-wrapper">
     <button
       class="icon-btn"
