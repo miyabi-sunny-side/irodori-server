@@ -1,529 +1,233 @@
 <script lang="ts">
-  import { tick } from "svelte";
-
-  import {
-    api,
-    ApiError,
-    downloadUrl,
-    type FileError,
-    type Generation,
-  } from "../lib/api";
-  import ConfirmModal from "../lib/ConfirmModal.svelte";
+  import { onMount } from "svelte";
+  import { api, ApiError, type Generation } from "../lib/api";
   import Icon from "../lib/Icon.svelte";
-  import Modal from "../lib/Modal.svelte";
-  import { info, loadInfo, modelLabel, playback } from "../lib/state.svelte";
-  import {
-    deletableCount,
-    filterByCharacter,
-    generationLabel,
-    historyCharacters,
-    inheritedCaption,
-    VOICE_NAME_MAX,
-    voiceName,
-  } from "../lib/voices";
+  import { labelsState, playback } from "../lib/state.svelte";
 
-  type ListState = "loading" | "empty" | "error" | "success";
+  let items = $state<Generation[]>([]);
+  let engineFilter = $state("");
+  let favOnly = $state(false);
+  let error = $state("");
+  let playingId = $state<number | null>(null);
+  let audioEl = $state<HTMLAudioElement | null>(null);
 
-  let generations = $state<Generation[]>([]);
-  let fileErrors = $state<FileError[]>([]);
-  let listState = $state<ListState>("loading");
-  let pending = $state<Generation | null>(null);
-  let deleteError = $state("");
-  let returnFocus: HTMLElement | null = null;
-  let saving = $state<Generation | null>(null);
-  let character = $state("");
-  let saveError = $state("");
-  let saveBusy = $state(false);
-  let cleanupOpen = $state(false);
-  let message = $state("");
-
-  // The filter lives in the URL so 「まとめて生成」 can link to one character.
-  let filter = $state(
-    new URLSearchParams(window.location.search).get("character") ?? "",
+  let filtered = $derived(
+    items.filter((g) => {
+      if (
+        labelsState.activeId &&
+        labelsState.activeId !== "default" &&
+        g.label_id &&
+        g.label_id !== labelsState.activeId
+      ) {
+        return false;
+      }
+      if (engineFilter && (g.engine ?? "irodori") !== engineFilter) {
+        return false;
+      }
+      if (favOnly && !g.favorite) return false;
+      return true;
+    }),
   );
-  let deletable = $derived(deletableCount(generations));
-  let shown = $derived(filterByCharacter(generations, filter));
-  let names = $derived(historyCharacters(generations));
 
-  function setFilter(value: string) {
-    filter = value;
-    const query = value ? `?character=${encodeURIComponent(value)}` : "";
-    window.history.replaceState(null, "", `/history${query}`);
-  }
-
-  async function toggleFavorite(generation: Generation) {
-    deleteError = "";
-    try {
-      const updated = await api.setFavorite(
-        generation.id,
-        !generation.favorite,
-      );
-      generation.favorite = updated.favorite;
-    } catch (error) {
-      deleteError =
-        error instanceof ApiError
-          ? error.message
-          : "お気に入りを変更できませんでした。";
-    }
-  }
-
-  const label = (
-    choices: { id: string; label: string }[] | undefined,
-    id: string,
-  ) => choices?.find((choice) => choice.id === id)?.label ?? id;
-
-  const formatDate = (value: string) =>
-    new Date(value).toLocaleString("ja-JP", {
-      dateStyle: "short",
-      timeStyle: "short",
-    });
+  onMount(() => {
+    void load();
+    return () => stopAudio();
+  });
 
   async function load() {
+    error = "";
     try {
-      const result = await api.generations();
-      generations = result.generations;
-      fileErrors = result.file_errors;
-      listState = generations.length === 0 ? "empty" : "success";
-    } catch {
-      listState = "error";
+      const res = await api.generations();
+      items = res.generations ?? [];
+    } catch (err) {
+      error =
+        err instanceof ApiError ? err.message : "履歴を読み込めませんでした。";
     }
   }
 
-  function askDelete(generation: Generation, event: MouseEvent) {
-    returnFocus = event.currentTarget as HTMLElement;
-    deleteError = "";
-    pending = generation;
-  }
-
-  async function confirmDelete() {
-    const generation = pending;
-    pending = null;
-    if (!generation) {
+  function playOrStop(g: Generation) {
+    if (playingId === g.id) {
+      stopAudio();
       return;
     }
-    try {
-      await api.deleteGeneration(generation.id);
-      await load();
-    } catch (error) {
-      deleteError =
-        error instanceof ApiError ? error.message : "削除できませんでした。";
-      returnFocus?.focus();
+    stopAudio();
+    const el = new Audio(g.audio_url);
+    el.volume = playback.volume;
+    el.onended = () => {
+      if (playingId === g.id) playingId = null;
+    };
+    audioEl = el;
+    playingId = g.id;
+    void el.play();
+  }
+
+  function stopAudio() {
+    if (audioEl) {
+      audioEl.pause();
+      audioEl = null;
     }
+    playingId = null;
   }
 
-  function cancelDelete() {
-    pending = null;
-    returnFocus?.focus();
+  async function toggleFav(g: Generation) {
+    const updated = await api.setFavorite(g.id, !g.favorite);
+    items = items.map((x) => (x.id === g.id ? updated : x));
   }
 
-  function askSave(generation: Generation, event: MouseEvent) {
-    returnFocus = event.currentTarget as HTMLElement;
-    saveError = "";
-    character = generation.character ?? "";
-    saving = generation;
+  async function remove(id: number) {
+    await api.deleteGeneration(id);
+    items = items.filter((x) => x.id !== id);
   }
 
-  function cancelSave() {
-    saving = null;
-    returnFocus?.focus();
+  async function cleanup() {
+    await api.cleanupGenerations();
+    await load();
   }
-
-  async function confirmSave(event: SubmitEvent) {
-    event.preventDefault();
-    const generation = saving;
-    const checked = voiceName(character);
-    if (!generation) {
-      return;
-    }
-    if ("error" in checked) {
-      saveError = checked.error;
-      return;
-    }
-    saveBusy = true;
-    try {
-      await api.addVoice({
-        name: checked.value,
-        model: generation.model,
-        caption: inheritedCaption(generation),
-        generation_id: generation.id,
-      });
-      generation.saved = true;
-      saving = null;
-      message = `「${checked.value}」を話者に登録しました。`;
-      await tick();
-      document.getElementById(`saved-${generation.id}`)?.focus();
-    } catch (error) {
-      saveError =
-        error instanceof ApiError ? error.message : "保存できませんでした。";
-    } finally {
-      saveBusy = false;
-    }
-  }
-
-  function askCleanup(event: MouseEvent) {
-    returnFocus = event.currentTarget as HTMLElement;
-    deleteError = "";
-    cleanupOpen = true;
-  }
-
-  function cancelCleanup() {
-    cleanupOpen = false;
-    returnFocus?.focus();
-  }
-
-  async function confirmCleanup() {
-    cleanupOpen = false;
-    try {
-      const { deleted } = await api.cleanupGenerations();
-      message = `${deleted}件の音声を削除しました。`;
-      await load();
-    } catch (error) {
-      deleteError =
-        error instanceof ApiError ? error.message : "削除できませんでした。";
-    }
-    returnFocus?.focus();
-  }
-
-  $effect(() => {
-    void loadInfo();
-    void load();
-  });
 </script>
 
-<div class="content" data-state={listState}>
-  {#if fileErrors.length > 0}
-    <div class="error-banner file-errors" role="alert">
-      <p>削除できなかったファイルがあります。記録は削除済みです。</p>
-      <ul>
-        {#each fileErrors as fileError (fileError.path + fileError.created_at)}
-          <li><code>{fileError.path}</code>：{fileError.error}</li>
-        {/each}
-      </ul>
-    </div>
-  {/if}
-  {#if deleteError}
-    <p class="error-banner" role="alert">{deleteError}</p>
-  {/if}
-  {#if listState === "success"}
-    <div class="toolbar">
-      {#if names.length > 0 || filter}
-        <div class="field filter">
-          <label for="history-filter">話者</label>
-          <select
-            id="history-filter"
-            class="input"
-            value={filter}
-            onchange={(event) => setFilter(event.currentTarget.value)}
-          >
-            <option value="">すべて</option>
-            {#each names.includes(filter) || !filter ? names : [filter, ...names] as name (name)}
-              <option value={name}>{name}</option>
-            {/each}
-          </select>
-        </div>
-      {/if}
-      <div class="cleanup">
-        <button
-          class="btn"
-          type="button"
-          disabled={deletable === 0}
-          onclick={askCleanup}
-          ><Icon
-            name="trash"
-          />使っていない音声を一括削除（{deletable}件）</button
-        >
-      </div>
-    </div>
-  {/if}
-  <p class="message" role="status">{message}</p>
+<div class="history-wrap">
+  <div class="filters">
+    <select bind:value={engineFilter} aria-label="エンジンで絞り込み">
+      <option value="">すべてのエンジン</option>
+      <option value="irodori">Irodori-TTS</option>
+      <option value="mio-tts">MioTTS</option>
+    </select>
+    <label class="fav-check">
+      <input type="checkbox" bind:checked={favOnly} />
+      <span>★ のみ</span>
+    </label>
+    <div class="spacer"></div>
+    <button type="button" class="danger" onclick={cleanup}
+      >未保存を一括整理</button
+    >
+  </div>
 
-  {#if listState === "loading"}
-    <p class="state">
-      <span class="spinner" aria-hidden="true"></span>読み込み中…
-    </p>
-  {:else if listState === "empty"}
-    <div class="state-wrap">
-      <p class="state">まだ生成した音声はありません。</p>
-      <a href="/">音声作成へ</a>
-    </div>
-  {:else if listState === "error"}
-    <div class="state-wrap">
-      <p class="state error">生成履歴を読み込めませんでした。</p>
-      <button class="btn" type="button" onclick={() => void load()}>
-        再読み込み
-      </button>
-    </div>
-  {:else if shown.length === 0}
-    <div class="state-wrap">
-      <p class="state">{filter}の音声はありません。</p>
-      <button class="btn" type="button" onclick={() => setFilter("")}>
-        絞り込みを解除
-      </button>
-    </div>
+  {#if error}
+    <p class="alert" role="alert">{error}</p>
+  {/if}
+
+  {#if filtered.length === 0}
+    <p class="card muted">まだ生成した音声はありません。</p>
   {:else}
-    <ul class="cards">
-      {#each shown as generation (generation.id)}
-        <li class="card">
-          <div class="card-head">
-            <span class="ident">{generationLabel(generation)}</span>
+    <div class="gen-list">
+      {#each filtered as g (g.id)}
+        <article class="gen-row card">
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={playingId === g.id ? "停止" : "再生"}
+            onclick={() => playOrStop(g)}
+          >
+            <Icon name={playingId === g.id ? "stop" : "play"} size={16} />
+          </button>
+          <div class="gen-body">
+            <p class="gen-text">{g.text}</p>
+            <div class="gen-meta">
+              <span class="pill accent">{g.engine ?? "irodori"}</span>
+              <span class="muted">{g.model}</span>
+              {#if g.character}
+                <span class="pill">{g.character}</span>
+              {/if}
+              <span class="muted tabular">#{g.id}</span>
+            </div>
+          </div>
+          <div class="gen-ops">
             <button
-              class="icon-btn star"
-              class:on={generation.favorite}
               type="button"
-              aria-pressed={generation.favorite}
-              aria-label={`${generationLabel(generation)}をお気に入り（★）にする`}
-              title={generation.favorite
-                ? "お気に入り（★）を外す"
-                : "お気に入り（★）にする"}
-              onclick={() => void toggleFavorite(generation)}
-              ><Icon
-                name={generation.favorite ? "star-filled" : "star"}
-              /></button
+              class="icon-btn"
+              class:fav-on={g.favorite}
+              aria-label="お気に入り"
+              onclick={() => toggleFav(g)}
             >
-          </div>
-          <p class="text">{generation.text}</p>
-          <p class="meta">
-            <time datetime={generation.created_at}
-              >{formatDate(generation.created_at)}</time
-            >
-            {#if !generation.voice_id}・{label(
-                info.value?.modes,
-                generation.mode,
-              )}{/if}
-            ・{modelLabel(generation.model)}
-            ・話速 {generation.speed.toFixed(2)}倍
-            {#if generation.candidate > 1}・候補 {generation.candidate}{/if}
-          </p>
-          <div class="save-row">
-            {#if generation.saved}
-              <span class="saved" id={`saved-${generation.id}`} tabindex="-1"
-                ><Icon name="check-check" />話者に登録済み</span
-              >
-            {:else}
-              <button
-                class="btn btn-sm"
-                type="button"
-                aria-label={`「${generation.text}」を話者に登録`}
-                onclick={(event) => askSave(generation, event)}
-                ><Icon name="book" />話者に登録</button
-              >
-            {/if}
-          </div>
-          <div class="actions">
-            <audio
-              controls
-              preload="none"
-              src={generation.audio_url}
-              bind:volume={playback.volume}
-              aria-label={`${generation.text}の音声`}
-            ></audio>
+              <Icon name="star" size={15} />
+            </button>
             <a
-              class="icon-btn"
-              href={downloadUrl(generation)}
+              class="icon-link"
+              href={`${g.audio_url}?download=1`}
               download
-              aria-label={`${formatDate(generation.created_at)}の音声をダウンロード`}
-              ><Icon name="download" /></a
+              aria-label="ダウンロード"
             >
+              <Icon name="download" size={15} />
+            </a>
             <button
-              class="icon-btn"
               type="button"
-              aria-label={`${formatDate(generation.created_at)}の音声を削除`}
-              onclick={(event) => askDelete(generation, event)}
-              ><Icon name="trash" /></button
+              class="icon-btn"
+              aria-label="削除"
+              onclick={() => remove(g.id)}
             >
+              <Icon name="trash" size={15} />
+            </button>
           </div>
-        </li>
+        </article>
       {/each}
-    </ul>
+    </div>
   {/if}
 </div>
 
-{#if saving}
-  <Modal title="話者に登録" onclose={cancelSave}>
-    <form class="save-form" onsubmit={(event) => void confirmSave(event)}>
-      <p class="save-text">「{saving.text}」</p>
-      <p class="help">
-        {modelLabel(
-          saving.model,
-        )}{#if inheritedCaption(saving)}・{inheritedCaption(saving)}{/if}
-      </p>
-      <div class="field">
-        <label for="character">話者名</label>
-        <input
-          id="character"
-          class="input"
-          maxlength={VOICE_NAME_MAX}
-          autocomplete="off"
-          data-autofocus
-          aria-invalid={saveError ? "true" : undefined}
-          bind:value={character}
-        />
-        {#if saveError}
-          <p class="help error" role="alert">{saveError}</p>
-        {/if}
-      </div>
-      <div class="buttons">
-        <button class="btn" type="button" onclick={cancelSave}
-          >キャンセル</button
-        >
-        <button class="btn btn-primary" type="submit" disabled={saveBusy}
-          >登録する</button
-        >
-      </div>
-    </form>
-  </Modal>
-{/if}
-
-{#if cleanupOpen}
-  <ConfirmModal
-    title="使っていない音声の一括削除"
-    confirmLabel="削除する"
-    onconfirm={() => void confirmCleanup()}
-    oncancel={cancelCleanup}
-  >
-    {deletable}件の音声を削除しますか？記録とWAVファイルを削除し、元に戻せません。★を付けた音声、話者に登録した音声、台本で使っている音声は残ります。
-  </ConfirmModal>
-{/if}
-
-{#if pending}
-  <ConfirmModal
-    title="音声の削除"
-    confirmLabel="削除する"
-    onconfirm={() => void confirmDelete()}
-    oncancel={cancelDelete}
-  >
-    「{pending.text}」の音声を削除しますか？記録とWAVファイルを削除し、元に戻せません。
-  </ConfirmModal>
-{/if}
-
 <style lang="sass">
-  .cards
-    display: flex
-    flex-direction: column
-    gap: var(--sp-2)
-    margin: 0
-    padding: 0
-    list-style: none
-
-  .card
-    display: flex
-    flex-direction: column
-    gap: var(--sp-1)
-    padding: 10px
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
-
-  .text
-    display: -webkit-box
-    margin: 0
-    overflow: hidden
-    -webkit-line-clamp: 2
-    -webkit-box-orient: vertical
-    overflow-wrap: anywhere
-
-  .meta
-    margin: 0
-    font-size: var(--fs-xs)
-    color: var(--c-muted)
-
-  .actions
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-
-    audio
-      flex: 1
-      min-width: 0
-      height: 40px
-
-  .file-errors
-    margin-bottom: var(--sp-3)
-
-    p
-      margin: 0 0 var(--sp-1)
-
-    ul
-      margin: 0
-      padding-left: var(--sp-4)
-      overflow-wrap: anywhere
-
-  .error-banner
-    margin-top: 0
-
-  .toolbar
+  .history-wrap
     display: flex
     flex-direction: column
     gap: var(--sp-3)
-    margin-bottom: var(--sp-3)
 
-  .filter
-    max-width: 320px
+  .filters
+    display: flex
+    align-items: center
+    gap: var(--sp-3)
+    flex-wrap: wrap
 
-  .cleanup
+  .filters select
+    width: auto
+    min-width: 160px
+
+  .fav-check
+    display: inline-flex
+    align-items: center
+    gap: 6px
+    font-size: var(--fs-sm)
+
+  .spacer
+    flex: 1
+
+  .gen-list
     display: flex
     flex-direction: column
-    align-items: flex-start
-    gap: var(--sp-1)
+    gap: var(--sp-2)
 
-  .card-head
+  .gen-row
     display: flex
     align-items: center
-    justify-content: space-between
-    gap: var(--sp-2)
-    margin: -4px -4px 0 0
+    gap: var(--sp-3)
+    padding: var(--sp-3)
 
-  .ident
+  .gen-body
     min-width: 0
-    font-size: var(--fs-sm)
-    font-weight: 600
-    overflow-wrap: anywhere
+    flex: 1
 
-  .star
-    flex: none
+  .gen-text
+    margin: 0 0 4px
+    word-break: break-word
+
+  .gen-meta
+    display: flex
+    align-items: center
+    gap: 8px
+    flex-wrap: wrap
+    font-size: var(--fs-xs)
+
+  .gen-ops
+    display: flex
+    align-items: center
+    gap: 4px
+
+  .icon-link
+    display: inline-flex
+    align-items: center
+    justify-content: center
+    width: 34px
+    height: 34px
     color: var(--c-muted)
 
-    &.on
-      color: var(--c-accent)
-
-  .message
-    margin: 0 0 var(--sp-2)
-    font-size: var(--fs-sm)
-
-    &:empty
-      display: none
-
-  .save-row
-    display: flex
-
-  .cleanup .btn, .btn-sm
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-
-  .btn-sm
-    padding: 4px 10px
-    font-size: var(--fs-sm)
-
-  .saved
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    font-size: var(--fs-sm)
+  .fav-on
     color: var(--c-accent)
-
-  .save-text
-    display: -webkit-box
-    margin: 0 0 var(--sp-3)
-    overflow: hidden
-    -webkit-line-clamp: 2
-    -webkit-box-orient: vertical
-    font-size: var(--fs-sm)
-    overflow-wrap: anywhere
-
-  .buttons
-    display: flex
-    justify-content: flex-end
-    gap: var(--sp-2)
-    margin-top: var(--sp-4)
 </style>

@@ -1,53 +1,49 @@
 <script lang="ts">
-  import Header from "./lib/Header.svelte";
+  import { onMount } from "svelte";
+  import Shell from "./lib/Shell.svelte";
   import { initRouter, router } from "./lib/router.svelte";
   import { routes } from "./lib/routes";
-  import Credits from "./pages/Credits.svelte";
+  import {
+    loadHold,
+    loadInfo,
+    loadLabels,
+    loadVoices,
+  } from "./lib/state.svelte";
   import Dictionary from "./pages/Dictionary.svelte";
   import History from "./pages/History.svelte";
-  import Script from "./pages/Script.svelte";
+  import Scripts from "./pages/Scripts.svelte";
+  import Settings from "./pages/Settings.svelte";
   import Voices from "./pages/Voices.svelte";
+  import Workbench from "./pages/Workbench.svelte";
 
   $effect(() => initRouter());
 
-  let title = $derived(routes[router.index].title);
+  onMount(() => {
+    void loadInfo();
+    void loadLabels();
+    void loadHold();
+    void loadVoices();
+  });
+
+  let title = $derived(routes[router.index]?.title ?? "試聴・比較");
 </script>
 
 <svelte:head>
   <title>{title} - voice-desk</title>
 </svelte:head>
 
-<Header />
-<h1 class="sub-header">{title}</h1>
-
-<main>
+<Shell>
   {#if router.index === 1}
-    <Dictionary />
+    <Scripts />
   {:else if router.index === 2}
-    <History />
-  {:else if router.index === 3}
-    <Credits />
-  {:else if router.index === 4}
     <Voices />
+  {:else if router.index === 3}
+    <Dictionary />
+  {:else if router.index === 4}
+    <History />
+  {:else if router.index === 5}
+    <Settings />
   {:else}
-    <Script />
+    <Workbench />
   {/if}
-</main>
-
-<style lang="sass">
-  .sub-header
-    position: sticky
-    top: var(--header-h)
-    z-index: 9
-    height: var(--subheader-h)
-    margin: 0
-    padding: 0 var(--sp-3)
-    overflow: hidden
-    background: var(--c-wash-raised)
-    border-bottom: 1px solid var(--c-border)
-    font-size: var(--fs-md)
-    font-weight: 500
-    line-height: var(--subheader-h)
-    text-overflow: ellipsis
-    white-space: nowrap
-</style>
+</Shell>

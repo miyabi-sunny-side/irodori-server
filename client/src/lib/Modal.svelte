@@ -63,7 +63,7 @@
       aria-label="閉じる"
       onclick={onclose}
     >
-      <Icon name="x" />
+      <Icon name="close" />
     </button>
   </div>
   {@render children()}

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b2126"/>
+      <stop offset="100%" stop-color="#111518"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3bc9ae"/>
+      <stop offset="100%" stop-color="#229982"/>
+    </linearGradient>
+  </defs>
+  <!-- App tile matching image-desk / video-desk geometry -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#2e3840" stroke-width="2"/>
+  <!-- 5-bar centered voice waveform motif -->
+  <rect x="13" y="26" width="5" height="12" rx="2.5" fill="#2b3840" stroke="#3c4f59" stroke-width="1"/>
+  <rect x="21.5" y="19" width="5" height="26" rx="2.5" fill="url(#wave)"/>
+  <rect x="30" y="12" width="5" height="40" rx="2.5" fill="url(#wave)"/>
+  <rect x="38.5" y="21" width="5" height="22" rx="2.5" fill="url(#wave)"/>
+  <rect x="47" y="27" width="5" height="10" rx="2.5" fill="#2b3840" stroke="#3c4f59" stroke-width="1"/>
+</svg>

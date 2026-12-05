@@ -1,795 +1,580 @@
 <script lang="ts">
-  import { tick } from "svelte";
-
+  import { onMount } from "svelte";
   import {
     api,
     ApiError,
     type Generation,
-    type Reference,
+    type ReferenceAudio,
     type Voice,
   } from "../lib/api";
-  import ConfirmModal from "../lib/ConfirmModal.svelte";
-  import { defaultRequest, trimRequest } from "../lib/create";
   import Icon from "../lib/Icon.svelte";
-  import { info, loadInfo, modelLabel, playback } from "../lib/state.svelte";
-  import { referenceNote, VOICE_NAME_MAX, voiceName } from "../lib/voices";
+  import {
+    info,
+    loadInfo,
+    loadVoices,
+    playback,
+    voicesState,
+  } from "../lib/state.svelte";
 
-  // EasyIrodoriTTS v2.0 voices every registration candidate with one text.
-  const SAMPLE_TEXT =
-    "おはようございます。今日は空が晴れて気持ちのよい朝ですね。窓を開けると涼しい風が入ってきました。温かいお茶を飲んでゆっくり出かける準備をしましょう。";
-  const VOICE_EXAMPLES = [
-    [
-      "女性・明るい",
-      "明るく親しみやすい女性の声。自然な高さで、はっきりと話す。",
-    ],
-    [
-      "女性・落ち着いた",
-      "落ち着いた柔らかな女性の声。穏やかで、聞き取りやすく話す。",
-    ],
-    ["男性・明るい", "明るく爽やかな男性の声。自然な高さで、歯切れよく話す。"],
-    [
-      "男性・落ち着いた",
-      "落ち着いた低めの男性の声。温かみがあり、丁寧に話す。",
-    ],
-  ];
-  const STYLE_EXAMPLES = [
-    ["明るく", "明るく、親しみやすい口調で話す。"],
-    ["穏やかに", "穏やかで、やさしい口調で話す。"],
-    [
-      "丁寧なナレーション",
-      "聞き取りやすい速さで、はっきりと丁寧に読み上げる。",
-    ],
-    ["指定なし", ""],
-  ];
-  const METHODS = [
-    ["design", "新しい声を作る"],
-    ["direct", "手元の音声をそのまま使う"],
-    ["both", "お手本＋話し方で作る"],
-  ] as const;
-
-  type Method = (typeof METHODS)[number][0];
-
-  let method = $state<Method>("design");
-  let model = $state("Aratako/Irodori-TTS-v4.1-Small");
-  let description = $state("");
-  let style = $state("");
-  let upload = $state<Reference | null>(null);
-  let uploadSeconds = $state(Number.NaN);
-  let uploading = $state(false);
-  let candidates = $state<Generation[]>([]);
-  let candidateCount = $state(3);
-  let picked = $state<number | null>(null);
-  let testText = $state("こんにちは。今日はどんな一日でしたか？");
-  let testAudio = $state<Generation | null>(null);
-  let working = $state(false);
+  let engineTab = $state<"irodori" | "mio-tts">("irodori");
   let name = $state("");
-  let formError = $state("");
-  let message = $state("");
-  let progress = $state("");
+  let model = $state("Aratako/Irodori-TTS-v4.1-Small");
+  let caption = $state("");
+  let mioMode = $state<"reference" | "preset">("reference");
+  let presetId = $state("jp_female");
+  let sourceKind = $state<"upload" | "generation">("generation");
+  let selectedGenId = $state("");
+  let selectedRefId = $state("");
+  let generations = $state<Generation[]>([]);
+  let references = $state<ReferenceAudio[]>([]);
+  let mioPresets = $state<string[]>([]);
+  let mioCustomPresets = $state<string[]>([]);
+  let newPresetId = $state("");
+  let error = $state("");
+  let notice = $state("");
+  let busy = $state(false);
+  let playingKey = $state<string | null>(null);
+  let audioEl = $state<HTMLAudioElement | null>(null);
 
-  let voices = $state<Voice[]>([]);
-  let listState = $state<"loading" | "empty" | "error" | "success">("loading");
-  let renaming = $state<Voice | null>(null);
-  let newName = $state("");
-  let renameError = $state("");
-  let deleting = $state<Voice | null>(null);
-  let returnFocus: HTMLElement | null = null;
-
-  let note = $derived(referenceNote(uploadSeconds));
-  let ready = $derived(
-    method === "direct"
-      ? upload !== null && !note.error
-      : picked !== null && candidates.some((g) => g.id === picked),
+  let irodoriModels = $derived(
+    info.value?.engines?.find((e) => e.id === "irodori")?.models ??
+      info.value?.models ??
+      [],
+  );
+  let mioModels = $derived(
+    info.value?.engines?.find((e) => e.id === "mio-tts")?.models ?? [],
   );
 
-  function resetSource() {
-    candidates = [];
-    picked = null;
-    testAudio = null;
-    formError = "";
+  onMount(() => {
+    void loadAll();
+    return () => stopAudio();
+  });
+
+  async function loadAll() {
+    await Promise.all([loadInfo(), loadVoices(), loadSources(), loadPresets()]);
   }
 
-  async function loadVoices() {
+  async function loadSources() {
     try {
-      voices = (await api.voices()).voices;
-      listState = voices.length === 0 ? "empty" : "success";
+      const [g, r] = await Promise.all([api.generations(), api.references()]);
+      generations = g.generations ?? [];
+      references = r.references ?? [];
+      if (!selectedGenId && generations.length > 0) {
+        selectedGenId = String(generations[0].id);
+      }
+      if (!selectedRefId && references.length > 0) {
+        selectedRefId = String(references[0].id);
+      }
     } catch {
-      listState = "error";
+      // Ignore optional source errors.
     }
   }
 
-  async function chooseFile(event: Event) {
+  async function loadPresets() {
+    try {
+      const res = await api.mioPresets();
+      mioPresets = res.presets ?? [];
+      mioCustomPresets = res.custom ?? [];
+      if (mioPresets.length > 0 && !mioPresets.includes(presetId)) {
+        presetId = mioPresets[0];
+      }
+    } catch {
+      // MioTTS may not be enabled.
+    }
+  }
+
+  function switchEngine(next: "irodori" | "mio-tts") {
+    engineTab = next;
+    error = "";
+    notice = "";
+    if (next === "irodori" && irodoriModels.length > 0) {
+      model = irodoriModels[0].id;
+    } else if (next === "mio-tts") {
+      model = mioModels.find((m) => m.default)?.id ?? mioModels[0]?.id ?? "";
+    }
+  }
+
+  async function onUploadRef(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
-    input.value = "";
     if (!file) return;
-    resetSource();
-    upload = null;
-    uploadSeconds = Number.NaN;
-    uploading = true;
     try {
-      upload = await api.uploadReference(file);
-    } catch (error) {
-      formError =
-        error instanceof ApiError
-          ? error.message
-          : "音声ファイルを追加できませんでした。";
+      const uploaded = await api.uploadReference(file);
+      references = [uploaded, ...references];
+      selectedRefId = String(uploaded.id);
+      sourceKind = "upload";
+    } catch (err) {
+      error =
+        err instanceof ApiError
+          ? err.message
+          : "音声ファイルをアップロードできませんでした。";
     } finally {
-      uploading = false;
+      input.value = "";
     }
   }
 
-  async function run(text: string, count: number, test: boolean) {
-    formError = "";
-    working = true;
-    progress = test
-      ? "テスト音声を作成しています…"
-      : "候補を作成しています…初回はモデルを取得するため時間がかかります。";
-    const mode =
-      method === "design"
-        ? description.trim()
-          ? "design"
-          : "auto"
-        : (test ? style : description).trim()
-          ? "both"
-          : "clone";
-    try {
-      const result = await api.generate(
-        trimRequest({
-          ...defaultRequest(),
-          model,
-          mode,
-          caption: test ? style : description,
-          reference_ids: upload ? [upload.id] : [],
-          text,
-          dictionary_enabled: false,
-          num_candidates: count,
-        }),
-      );
-      if (test) {
-        testAudio = result.generations[0] ?? null;
-      } else {
-        candidates = result.generations;
-        picked = candidates[0]?.id ?? null;
-      }
-    } catch (error) {
-      formError =
-        error instanceof ApiError ? error.message : "作成できませんでした。";
-    } finally {
-      working = false;
-      progress = "";
-    }
-  }
-
-  async function register(event: SubmitEvent) {
+  async function registerVoice(event: Event) {
     event.preventDefault();
-    const checked = voiceName(name);
-    if ("error" in checked) {
-      formError = checked.error;
-      return;
-    }
-    working = true;
-    formError = "";
+    error = "";
+    notice = "";
+    busy = true;
     try {
-      const voice = await api.addVoice({
-        name: checked.value,
+      const body: Record<string, unknown> = {
+        name,
+        engine: engineTab,
         model,
-        caption: style,
-        ...(method === "direct"
-          ? { reference_id: upload!.id }
-          : { generation_id: picked! }),
-      });
-      message = `「${voice.name}」を登録しました。`;
+      };
+      if (engineTab === "irodori") {
+        body.caption = caption;
+        if (sourceKind === "generation" && selectedGenId) {
+          body.generation_id = Number(selectedGenId);
+        } else if (selectedRefId) {
+          body.reference_id = Number(selectedRefId);
+        }
+      } else if (mioMode === "preset") {
+        body.preset_id = presetId;
+      } else {
+        if (sourceKind === "generation" && selectedGenId) {
+          body.generation_id = Number(selectedGenId);
+        } else if (selectedRefId) {
+          body.reference_id = Number(selectedRefId);
+        }
+      }
+      await api.addVoice(body);
       name = "";
-      resetSource();
+      caption = "";
+      notice = "話者を登録しました。";
       await loadVoices();
-    } catch (error) {
-      formError =
-        error instanceof ApiError ? error.message : "登録できませんでした。";
+    } catch (err) {
+      error =
+        err instanceof ApiError ? err.message : "話者を登録できませんでした。";
     } finally {
-      working = false;
+      busy = false;
     }
   }
 
-  function startRename(voice: Voice, event: MouseEvent) {
-    returnFocus = event.currentTarget as HTMLElement;
-    renaming = voice;
-    newName = voice.name;
-    renameError = "";
-    void tick().then(() => document.getElementById("rename")?.focus());
+  async function registerPresetFromSelected() {
+    if (!newPresetId.trim()) return;
+    error = "";
+    notice = "";
+    try {
+      const body =
+        sourceKind === "generation" && selectedGenId
+          ? {
+              preset_id: newPresetId.trim(),
+              generation_id: Number(selectedGenId),
+            }
+          : {
+              preset_id: newPresetId.trim(),
+              reference_id: Number(selectedRefId),
+            };
+      await api.saveMioPresetFromAudio(body);
+      newPresetId = "";
+      notice = "MioTTS プリセットを登録しました。";
+      await loadPresets();
+    } catch (err) {
+      error =
+        err instanceof ApiError
+          ? err.message
+          : "プリセットを登録できませんでした。";
+    }
   }
 
-  async function confirmRename(event: SubmitEvent) {
-    event.preventDefault();
-    const voice = renaming;
-    const checked = voiceName(newName);
-    if (!voice) return;
-    if ("error" in checked) {
-      renameError = checked.error;
+  async function removePreset(id: string) {
+    try {
+      await api.deleteMioPreset(id);
+      await loadPresets();
+    } catch (err) {
+      error =
+        err instanceof ApiError
+          ? err.message
+          : "プリセットを削除できませんでした。";
+    }
+  }
+
+  async function removeVoice(voice: Voice) {
+    await api.deleteVoice(voice.id);
+    await loadVoices();
+  }
+
+  function playOrStop(key: string, url: string) {
+    if (playingKey === key) {
+      stopAudio();
       return;
     }
-    try {
-      await api.renameVoice(voice, checked.value);
-      renaming = null;
-      message = `名前を「${checked.value}」に変更しました。`;
-      await loadVoices();
-      returnFocus?.focus();
-    } catch (error) {
-      renameError =
-        error instanceof ApiError ? error.message : "変更できませんでした。";
-      // After another screen's change, retry against the voice as stored now.
-      if (error instanceof ApiError && error.message.includes("読み直して")) {
-        await loadVoices();
-        renaming = voices.find((v) => v.id === voice.id) ?? null;
-      }
-    }
+    stopAudio();
+    const el = new Audio(url);
+    el.volume = playback.volume;
+    el.onended = () => {
+      if (playingKey === key) playingKey = null;
+    };
+    audioEl = el;
+    playingKey = key;
+    void el.play();
   }
 
-  async function confirmDelete() {
-    const voice = deleting;
-    deleting = null;
-    if (!voice) return;
-    try {
-      await api.deleteVoice(voice.id);
-      message = `「${voice.name}」の登録を削除しました。`;
-      await loadVoices();
-    } catch (error) {
-      message =
-        error instanceof ApiError ? error.message : "削除できませんでした。";
+  function stopAudio() {
+    if (audioEl) {
+      audioEl.pause();
+      audioEl = null;
     }
+    playingKey = null;
   }
-
-  $effect(() => {
-    void loadInfo();
-    void loadVoices();
-  });
 </script>
 
-<div class="content voices">
-  <section class="panel" aria-labelledby="register-title">
-    <h2 id="register-title">声を登録する</h2>
-    <form class="form" onsubmit={(event) => void register(event)}>
-      <fieldset class="methods">
-        <legend class="label">作り方</legend>
-        {#each METHODS as [value, label] (value)}
-          <label class="radio" class:checked={method === value}>
-            <input
-              type="radio"
-              name="method"
-              {value}
-              checked={method === value}
-              onchange={() => {
-                method = value;
-                resetSource();
-              }}
-            />
-            {label}
-          </label>
-        {/each}
-      </fieldset>
+<div class="voices-layout">
+  <section class="card" aria-label="新しい話者を登録">
+    <div class="tabs" role="tablist" aria-label="エンジン選択">
+      <button
+        type="button"
+        role="tab"
+        class:active={engineTab === "irodori"}
+        aria-selected={engineTab === "irodori"}
+        onclick={() => switchEngine("irodori")}
+      >
+        Irodori-TTS
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class:active={engineTab === "mio-tts"}
+        aria-selected={engineTab === "mio-tts"}
+        onclick={() => switchEngine("mio-tts")}
+      >
+        MioTTS
+      </button>
+    </div>
 
-      <div class="field">
-        <label for="voice-model">使用モデル</label>
-        <select
-          id="voice-model"
-          class="input"
-          bind:value={model}
-          onchange={resetSource}
-        >
-          {#each info.value?.models ?? [] as option (option.id)}
-            <option value={option.id}>{option.label}</option>
-          {/each}
+    <form class="voice-form" onsubmit={registerVoice}>
+      <label class="field">
+        <span>話者名</span>
+        <input
+          type="text"
+          bind:value={name}
+          required
+          placeholder="例: 落ち着いた案内役"
+        />
+      </label>
+
+      <label class="field">
+        <span>モデル</span>
+        <select bind:value={model}>
+          {#if engineTab === "irodori"}
+            {#each irodoriModels as m}
+              <option value={m.id}>{m.label}</option>
+            {/each}
+          {:else}
+            <option value="">MioTTS 既定モデル</option>
+            {#each mioModels as m}
+              <option value={m.id}>{m.label}</option>
+            {/each}
+          {/if}
         </select>
-      </div>
+      </label>
 
-      {#if method !== "design"}
-        <div class="field">
-          <span class="label" id="upload-label">お手本の音声</span>
-          <label class="btn upload" class:busy={uploading}>
-            {#if uploading}
-              <span class="spinner" aria-hidden="true"></span>追加しています…
-            {:else}
-              <Icon name="upload" />音声ファイルを選ぶ
-            {/if}
-            <input
-              class="visually-hidden"
-              type="file"
-              accept="audio/*,.wav,.mp3,.flac,.ogg,.opus,.m4a,.aac,.webm"
-              aria-labelledby="upload-label"
-              disabled={uploading}
-              onchange={(event) => void chooseFile(event)}
-            />
+      {#if engineTab === "mio-tts"}
+        <div class="mode-row">
+          <label>
+            <input type="radio" bind:group={mioMode} value="reference" />
+            <span>参照音声（ゼロショット・Irodori流用可）</span>
           </label>
-          {#if upload}
-            <div class="audio-row">
-              <span class="file-name">{upload.name}</span>
-              <audio
-                controls
-                preload="metadata"
-                src={upload.audio_url}
-                bind:volume={playback.volume}
-                onloadedmetadata={(event) =>
-                  (uploadSeconds = event.currentTarget.duration)}
-                aria-label="お手本の音声"
-              ></audio>
-            </div>
-          {/if}
-          {#if note.error}
-            <p class="help error" role="alert">{note.error}</p>
-          {:else if note.warning}
-            <p class="help warning">{note.warning}</p>
-          {/if}
-          <p class="help">
-            1～120秒。自分の声、または本人の同意を得た音声を使ってください。
-          </p>
+          <label>
+            <input type="radio" bind:group={mioMode} value="preset" />
+            <span>MioTTS プリセット</span>
+          </label>
         </div>
       {/if}
 
-      {#if method !== "direct"}
-        <div class="field">
-          <label for="description"
-            >{method === "design" ? "声・話し方の説明" : "話し方の指定"}</label
-          >
-          <textarea
-            id="description"
-            class="input"
-            rows="2"
-            placeholder={method === "design"
-              ? "空欄でおまかせ"
-              : "空欄でお手本のまま"}
-            bind:value={description}
-            oninput={resetSource}></textarea>
-          <select
-            class="input example"
-            aria-label="説明の入力例から選ぶ"
-            value=""
-            onchange={(event) => {
-              const picked = event.currentTarget.value;
-              if (picked) {
-                description = picked;
-                resetSource();
-              }
-              event.currentTarget.value = "";
-            }}
-          >
-            <option value="">入力例から選ぶ…</option>
-            {#each method === "design" ? VOICE_EXAMPLES : STYLE_EXAMPLES.slice(0, 3) as [label, text] (label)}
-              <option value={text}>{label}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="candidates-head">
-          <label class="small">
-            候補数
-            <select class="input count" bind:value={candidateCount}>
-              {#each [1, 2, 3, 4, 5, 6, 7, 8] as n (n)}
-                <option value={n}>{n}</option>
+      {#if engineTab === "irodori" || mioMode === "reference"}
+        <div class="source-box">
+          <div class="mode-row">
+            <label>
+              <input type="radio" bind:group={sourceKind} value="generation" />
+              <span>生成履歴から選ぶ（Irodori音声の流用も可）</span>
+            </label>
+            <label>
+              <input type="radio" bind:group={sourceKind} value="upload" />
+              <span>アップロード音声</span>
+            </label>
+          </div>
+
+          {#if sourceKind === "generation"}
+            <select bind:value={selectedGenId} aria-label="生成履歴の音声">
+              {#each generations.slice(0, 40) as g}
+                <option value={String(g.id)}>
+                  #{g.id} [{g.engine ?? "irodori"}] {g.text.slice(0, 32)}
+                </option>
               {/each}
             </select>
-          </label>
-          <button
-            class="btn"
-            type="button"
-            disabled={working || (method === "both" && !upload)}
-            onclick={() => void run(SAMPLE_TEXT, candidateCount, false)}
-            >候補の音声を作成</button
-          >
-        </div>
-        {#if candidates.length > 0}
-          <fieldset class="candidate-list">
-            <legend class="label">登録する候補</legend>
-            {#each candidates as candidate, index (candidate.id)}
-              <label class="candidate" class:checked={picked === candidate.id}>
+          {:else}
+            <div class="ref-row">
+              <select bind:value={selectedRefId} aria-label="参照音声">
+                {#each references as r}
+                  <option value={String(r.id)}>{r.name}</option>
+                {/each}
+              </select>
+              <label class="upload-btn">
+                音声を追加
                 <input
-                  type="radio"
-                  name="candidate"
-                  checked={picked === candidate.id}
-                  onchange={() => (picked = candidate.id)}
+                  type="file"
+                  accept="audio/*"
+                  onchange={onUploadRef}
+                  hidden
                 />
-                <span class="candidate-name">候補 {index + 1}</span>
-                <audio
-                  controls
-                  preload="none"
-                  src={candidate.audio_url}
-                  bind:volume={playback.volume}
-                  aria-label={`候補 ${index + 1}`}
-                ></audio>
               </label>
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <label class="field">
+          <span>プリセット</span>
+          <select bind:value={presetId}>
+            {#each mioPresets as p}
+              <option value={p}>{p}</option>
             {/each}
-          </fieldset>
-        {/if}
+          </select>
+        </label>
       {/if}
 
-      <div class="field">
-        <label for="style">登録後の話し方（任意）</label>
-        <textarea
-          id="style"
-          class="input"
-          rows="2"
-          bind:value={style}
-          aria-describedby="style-help"></textarea>
-        <select
-          class="input example"
-          aria-label="話し方の入力例から選ぶ"
-          value=""
-          onchange={(event) => {
-            const index = Number(event.currentTarget.value);
-            if (event.currentTarget.value !== "")
-              style = STYLE_EXAMPLES[index][1];
-            event.currentTarget.value = "";
-          }}
-        >
-          <option value="">入力例から選ぶ…</option>
-          {#each STYLE_EXAMPLES as [label], index (label)}
-            <option value={String(index)}>{label}</option>
-          {/each}
-        </select>
-        <p id="style-help" class="help">
-          この声でセリフを作るときの話し方です。
-        </p>
-      </div>
-
-      {#if method === "direct" && upload && !note.error}
-        <details class="test">
-          <summary>テスト音声を作る（任意）</summary>
-          <div class="test-body">
-            <input
-              class="input"
-              aria-label="テスト用の短い文章"
-              bind:value={testText}
-            />
-            <button
-              class="btn"
-              type="button"
-              disabled={working || !testText.trim()}
-              onclick={() => void run(testText, 1, true)}
-              >テスト音声を作成</button
-            >
-            {#if testAudio}
-              <audio
-                controls
-                src={testAudio.audio_url}
-                bind:volume={playback.volume}
-                aria-label="テスト音声"
-              ></audio>
-            {/if}
-          </div>
-        </details>
+      {#if engineTab === "irodori"}
+        <label class="field">
+          <span>話し方（任意）</span>
+          <input
+            type="text"
+            bind:value={caption}
+            placeholder="例: 穏やかで明瞭な語り口"
+          />
+        </label>
       {/if}
 
-      <div class="field">
-        <label for="voice-name">話者名</label>
-        <input
-          id="voice-name"
-          class="input"
-          maxlength={VOICE_NAME_MAX}
-          autocomplete="off"
-          bind:value={name}
-        />
-      </div>
-      <p class="status" role="status">
-        {#if working}<span class="spinner" aria-hidden="true"
-          ></span>{progress}{/if}
-      </p>
-      {#if formError}
-        <p class="help error" role="alert">{formError}</p>
+      {#if error}
+        <p class="alert" role="alert">{error}</p>
       {/if}
-      <button
-        class="btn btn-primary register"
-        type="submit"
-        disabled={!ready || working}>この音声を登録する</button
-      >
+      {#if notice}
+        <p class="notice" role="status">{notice}</p>
+      {/if}
+
+      <button type="submit" class="primary" disabled={busy || !name.trim()}>
+        話者を登録
+      </button>
     </form>
+
+    {#if engineTab === "mio-tts"}
+      <details class="preset-mgr">
+        <summary>MioTTS サーバー側プリセット管理 ({mioPresets.length})</summary>
+        <div class="preset-add">
+          <input
+            type="text"
+            bind:value={newPresetId}
+            placeholder="新規プリセットID (英数字・_-)"
+          />
+          <button
+            type="button"
+            disabled={!newPresetId.trim()}
+            onclick={registerPresetFromSelected}
+          >
+            選択中の音声から登録
+          </button>
+        </div>
+        {#if mioCustomPresets.length > 0}
+          <ul class="preset-list">
+            {#each mioCustomPresets as p}
+              <li>
+                <span>{p}</span>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  aria-label={`${p} を削除`}
+                  onclick={() => removePreset(p)}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </details>
+    {/if}
   </section>
 
-  <section aria-labelledby="list-title" data-state={listState}>
-    <h2 id="list-title" class="list-title">登録した声</h2>
-    <p class="message" role="status">{message}</p>
-    {#if listState === "loading"}
-      <p class="state">
-        <span class="spinner" aria-hidden="true"></span>読み込み中…
-      </p>
-    {:else if listState === "empty"}
-      <p class="state">まだ登録した声はありません。</p>
-    {:else if listState === "error"}
-      <div class="state-wrap">
-        <p class="state error">登録した声を読み込めませんでした。</p>
-        <button class="btn" type="button" onclick={() => void loadVoices()}
-          >再読み込み</button
-        >
-      </div>
+  <section class="list-col" aria-label="登録済みの話者">
+    <h2>
+      登録済みの話者 <span class="muted tabular"
+        >({voicesState.items.length})</span
+      >
+    </h2>
+    {#if voicesState.items.length === 0}
+      <p class="card muted">まだ話者は登録されていません。</p>
     {:else}
-      <ul class="list">
-        {#each voices as voice (voice.id)}
-          <li class="card">
-            <div class="card-head">
-              {#if renaming?.id === voice.id}
-                <form
-                  class="rename"
-                  onsubmit={(event) => void confirmRename(event)}
-                >
-                  <input
-                    id="rename"
-                    class="input"
-                    aria-label="新しい話者名"
-                    maxlength={VOICE_NAME_MAX}
-                    aria-invalid={renameError ? "true" : undefined}
-                    bind:value={newName}
-                  />
-                  <button class="btn" type="submit">変更</button>
-                  <button
-                    class="btn"
-                    type="button"
-                    onclick={() => {
-                      renaming = null;
-                      returnFocus?.focus();
-                    }}>キャンセル</button
-                  >
-                </form>
-              {:else}
-                <span class="name">{voice.name}</span>
-                <span class="tools">
-                  <button
-                    class="icon-btn"
-                    type="button"
-                    aria-label={`${voice.name}の名前を変更`}
-                    title="名前を変更"
-                    onclick={(event) => startRename(voice, event)}
-                    ><Icon name="pencil" /></button
-                  >
-                  <button
-                    class="icon-btn"
-                    type="button"
-                    aria-label={`${voice.name}を削除`}
-                    title="削除"
-                    onclick={(event) => {
-                      returnFocus = event.currentTarget;
-                      deleting = voice;
-                    }}><Icon name="trash" /></button
-                  >
-                </span>
-              {/if}
-            </div>
-            {#if renaming?.id === voice.id && renameError}
-              <p class="help error" role="alert">{renameError}</p>
+      <div class="voice-list">
+        {#each voicesState.items as v (v.id)}
+          <article class="voice-card card">
+            {#if v.audio_url}
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label={playingKey === `v-${v.id}` ? "停止" : "試聴"}
+                onclick={() => playOrStop(`v-${v.id}`, v.audio_url)}
+              >
+                <Icon
+                  name={playingKey === `v-${v.id}` ? "stop" : "play"}
+                  size={16}
+                />
+              </button>
             {/if}
-            <p class="meta">
-              {modelLabel(voice.model)}{#if voice.caption}・{voice.caption}{/if}
-            </p>
-            <audio
-              controls
-              preload="none"
-              src={voice.audio_url}
-              bind:volume={playback.volume}
-              aria-label={`${voice.name}のお手本の音声`}
-            ></audio>
-          </li>
+            <div class="voice-meta">
+              <div class="voice-head">
+                <strong>{v.name}</strong>
+                <span class="pill accent">{v.engine}</span>
+                {#if v.preset_id}
+                  <span class="pill">preset: {v.preset_id}</span>
+                {/if}
+              </div>
+              <span class="muted voice-sub">{v.model || "既定モデル"}</span>
+            </div>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label={`${v.name} を削除`}
+              onclick={() => removeVoice(v)}
+            >
+              <Icon name="trash" size={15} />
+            </button>
+          </article>
         {/each}
-      </ul>
+      </div>
     {/if}
   </section>
 </div>
 
-{#if deleting}
-  <ConfirmModal
-    title="話者の削除"
-    confirmLabel="削除する"
-    onconfirm={() => void confirmDelete()}
-    oncancel={() => {
-      deleting = null;
-      returnFocus?.focus();
-    }}
-  >
-    「{deleting.name}」の登録を削除しますか？使っているセリフは話者の選び直しが必要です。生成した音声は生成履歴に残ります。
-  </ConfirmModal>
-{/if}
-
 <style lang="sass">
-  .voices
+  .voices-layout
+    display: grid
+    grid-template-columns: 400px minmax(0, 1fr)
+    gap: var(--sp-4)
+    align-items: start
+
+  .tabs
     display: flex
-    flex-direction: column
-    gap: var(--sp-5)
+    gap: 6px
+    margin-bottom: var(--sp-3)
 
-  .panel
-    padding: var(--sp-4)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-lg)
-    background: var(--c-surface-raised)
-
-  h2
-    margin: 0 0 var(--sp-3)
-    font-size: var(--fs-xl)
+  .tabs button.active
+    background: var(--c-accent-subtle)
+    border-color: var(--c-accent)
+    color: var(--c-accent-ink)
     font-weight: 600
-    line-height: 1.3
 
-  .form
+  .voice-form
     display: flex
     flex-direction: column
     gap: var(--sp-3)
 
-  fieldset
+  .field
     display: flex
-    flex-wrap: wrap
-    gap: var(--sp-2)
-    margin: 0
-    padding: 0
-    border: none
+    flex-direction: column
+    gap: 4px
+    font-size: var(--fs-sm)
 
-    legend
-      margin-bottom: var(--sp-1)
+  .mode-row
+    display: flex
+    flex-direction: column
+    gap: 6px
+    font-size: var(--fs-sm)
 
-  .radio
-    display: inline-flex
+  .mode-row label
+    display: flex
     align-items: center
+    gap: 6px
+
+  .source-box
+    display: flex
+    flex-direction: column
     gap: var(--sp-2)
-    padding: var(--sp-1) var(--sp-2)
+
+  .ref-row
+    display: flex
+    gap: 6px
+
+  .upload-btn
+    border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
+    padding: 6px 10px
     font-size: var(--fs-sm)
     cursor: pointer
+    white-space: nowrap
 
-    &.checked
-      background: var(--c-accent-subtle)
-
-    input
-      accent-color: var(--c-accent)
-
-  .upload
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-2)
-    align-self: flex-start
-
-  .upload:focus-within
-    outline: 2px solid var(--c-accent)
-    outline-offset: 2px
-
-  .audio-row
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-
-    audio
-      flex: 1 1 220px
-      min-width: 0
-      height: 40px
-
-  .file-name
-    font-size: var(--fs-sm)
-    overflow-wrap: anywhere
-
-  .help.warning
-    color: var(--c-on-surface)
-
-  .example
-    max-width: 320px
-
-  .candidates-head
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-3)
-
-  .small
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-2)
-    font-size: var(--fs-sm)
-
-  .count
-    width: auto
-
-  .candidate-list
-    flex-direction: column
-
-  .candidate
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-    padding: var(--sp-1) var(--sp-2)
-    border-radius: var(--radius-sm)
-
-    &.checked
-      background: var(--c-accent-subtle)
-
-    input
-      accent-color: var(--c-accent)
-
-    audio
-      flex: 1 1 200px
-      min-width: 0
-      height: 40px
-
-  .candidate-name
-    font-size: var(--fs-sm)
-
-  .test
-    summary
-      font-size: var(--fs-sm)
-      cursor: pointer
-
-  .test-body
-    display: flex
-    flex-direction: column
-    gap: var(--sp-2)
-    margin-top: var(--sp-2)
-
-  .status
+  .notice
     margin: 0
+    font-size: var(--fs-sm)
+    color: var(--c-accent-ink)
+
+  .preset-mgr
+    margin-top: var(--sp-4)
+    border-top: 1px solid var(--c-border-subtle)
+    padding-top: var(--sp-3)
+
+  .preset-mgr summary
     font-size: var(--fs-sm)
     color: var(--c-muted)
+    cursor: pointer
 
-    &:empty
-      display: none
-
-  .register
-    min-height: 44px
-
-  .list-title
-    margin-bottom: var(--sp-2)
-
-  .message
-    margin: 0 0 var(--sp-2)
-    font-size: var(--fs-sm)
-
-    &:empty
-      display: none
-
-  .list
+  .preset-add
     display: flex
-    flex-direction: column
-    gap: var(--sp-2)
-    margin: 0
-    padding: 0
+    gap: 6px
+    margin-top: var(--sp-2)
+
+  .preset-list
     list-style: none
-
-  .card
+    padding: 0
+    margin: var(--sp-2) 0 0
     display: flex
     flex-direction: column
-    gap: var(--sp-1)
-    padding: 10px
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-surface-raised)
+    gap: 4px
 
-    audio
-      width: 100%
-      height: 40px
-
-  .card-head
+  .preset-list li
     display: flex
     align-items: center
     justify-content: space-between
-    gap: var(--sp-2)
-    margin: -4px -4px 0 0
+    padding: 4px 8px
+    background: var(--c-wash-base)
+    border-radius: var(--radius-sm)
 
-  .name
+  .list-col h2
+    margin: 0 0 var(--sp-3)
+    font-size: var(--fs-md)
+
+  .voice-list
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+
+  .voice-card
+    display: flex
+    align-items: center
+    gap: var(--sp-3)
+    padding: var(--sp-3)
+
+  .voice-meta
     min-width: 0
-    font-weight: 600
-    overflow-wrap: anywhere
-
-  .tools
+    flex: 1
     display: flex
-    flex: none
+    flex-direction: column
+    gap: 2px
 
-  .rename
+  .voice-head
     display: flex
+    align-items: center
+    gap: 6px
     flex-wrap: wrap
-    gap: var(--sp-2)
-    width: 100%
 
-    .input
-      flex: 1 1 200px
-      width: auto
-
-  .meta
-    display: -webkit-box
-    margin: 0
-    overflow: hidden
-    -webkit-line-clamp: 2
-    -webkit-box-orient: vertical
+  .voice-sub
     font-size: var(--fs-xs)
-    color: var(--c-muted)
-    overflow-wrap: anywhere
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+
+  @media (max-width: 1023px)
+    .voices-layout
+      grid-template-columns: minmax(0, 1fr)
 </style>

@@ -1,73 +1,68 @@
-// Typed access to the irodori-server JSON API (docs/api.md).
+// Typed access to the voice-desk JSON API.
 
-import type { ScriptCard } from "./script";
-
-export interface Choice {
+export interface ModelOption {
   id: string;
   label: string;
+  steps?: number;
+  meanflow?: boolean;
+  quantized?: boolean;
+  min_cuda_capability?: [number, number] | null;
+  engine?: string;
+  default?: boolean;
 }
 
-export interface EmojiItem {
-  emoji: string;
+export interface EngineStatus {
+  id: string;
   label: string;
-  description: string;
+  available: boolean;
+  models: ModelOption[];
+  default_model: string | null;
+  capabilities: Record<string, boolean>;
+  presets: string[];
+  builtin_presets: string[];
+  custom_presets: string[];
+  error: string | null;
 }
 
-/** A model and what the screen needs to know about it (one table on the server). */
-export interface Model extends Choice {
-  steps: number;
-  /** MeanFlow models ignore CFG and the Sway schedule. */
-  meanflow: boolean;
-  /** Quantized models run only on CUDA in bf16. */
-  quantized: boolean;
+export interface EmojiGroup {
+  category: string;
+  emojis: string[];
 }
 
 export interface Info {
-  models: Model[];
-  modes: Choice[];
+  engines?: EngineStatus[];
+  models: ModelOption[];
+  modes: { id: string; label: string }[];
   devices: string[];
   precisions: Record<string, string[]>;
+  cuda_capability?: [number, number] | null;
   max_candidates: number;
-  emoji_groups: { title: string; items: EmojiItem[] }[];
+  emoji_groups: EmojiGroup[];
 }
 
-export interface GenerateRequest {
+export type GenerateRequest = Record<string, unknown>;
+
+export interface MioLlmParams {
+  temperature?: number;
+  top_p?: number;
+  max_tokens?: number;
+  repetition_penalty?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+}
+
+export interface Voice {
+  id: number;
+  created_at: string;
+  name: string;
+  engine: string;
   model: string;
-  mode: string;
   caption: string;
-  reference_ids: number[];
-  voice_id: number | null;
-  text: string;
-  dictionary_enabled: boolean;
-  speed: number;
-  silence: number;
-  /** Blank takes the model's own steps. */
-  num_steps: number | null;
-  num_candidates: number;
-  duration_scale: number;
-  seed: string;
-  seconds: string;
-  cfg_scale_text: number;
-  cfg_scale_caption: number;
-  cfg_scale_speaker: number;
-  model_device: string;
-  model_precision: string;
-  codec_device: string;
-  codec_precision: string;
-  t_schedule_mode: string;
-  sway_coeff: number;
-  cfg_guidance_mode: string;
-  context_kv_cache: boolean;
-  cfg_scale_raw: string;
-  speaker_kv_scale_raw: string;
-  max_text_len_raw: string;
-  max_caption_len_raw: string;
-  truncation_factor_raw: string;
-  rescale_k_raw: string;
-  rescale_sigma_raw: string;
-  lora_adapter_raw: string;
-  cfg_min_t: number;
-  cfg_max_t: number;
+  preset_id: string;
+  engine_params: Record<string, unknown>;
+  source_generation_id: number | null;
+  revision: number;
+  audio_url: string;
 }
 
 export interface Generation {
@@ -80,92 +75,30 @@ export interface Generation {
   mode: string;
   caption: string;
   reference_ids: number[];
+  engine?: string;
   model: string;
+  label_id?: string;
   seed: string | null;
   speed: number;
+  params: Record<string, unknown>;
+  log: string;
   audio_url: string;
-  /** Registered as a voice; bulk deletion keeps it. */
   saved: boolean;
-  /** The voice's name when a registered voice spoke it. */
   character: string | null;
-  /** Marked with ★; bulk deletion keeps it. */
-  favorite: boolean;
   voice_id: number | null;
-  /** A script card's current audio; bulk deletion keeps it. */
   scripted: boolean;
-}
-
-/** A registered voice (話者): name, model, speaking style and one reference. */
-export interface Voice {
-  id: number;
-  created_at: string;
-  name: string;
-  model: string;
-  caption: string;
-  source_generation_id: number | null;
-  revision: number;
-  audio_url: string;
-}
-
-export type CardStatus =
-  | "empty"
-  | "no_voice"
-  | "new"
-  | "queued"
-  | "running"
-  | "done"
-  | "changed"
-  | "failed";
-
-/** One card's state as the server sees the saved script. */
-export interface CardView {
-  id: string;
-  status: CardStatus;
-  error: string;
-  generation_id: number | null;
-  audio_url: string | null;
-  download_name: string | null;
-}
-
-export interface ScriptOptions {
-  inherit: boolean;
-  pattern: string;
-  txt: boolean;
-}
-
-export interface Script {
-  cards: ScriptCard[];
-  settings: GenerateRequest;
-  dictionary_enabled: boolean;
-  options: ScriptOptions;
-}
-
-export interface ScriptJob {
-  pending: string[];
-  running: boolean;
-  total: number;
-  done: number;
-  failed: number;
-  stopping: boolean;
-  finished: boolean;
-}
-
-export interface ScriptState {
-  revision: number;
-  script: Script;
-  cards: CardView[];
-  job: ScriptJob | null;
+  favorite: boolean;
 }
 
 export interface FileError {
+  created_at: string;
   path: string;
   error: string;
-  created_at: string;
 }
 
-/** An uploaded reference audio. */
-export interface Reference {
+export interface ReferenceAudio {
   id: number;
+  created_at?: string;
   name: string;
   audio_url: string;
 }
@@ -175,153 +108,390 @@ export interface DictionaryEntry {
   reading: string;
 }
 
-/** A failed request; `message` is already written for the user. */
+export interface Label {
+  id: string;
+  name: string;
+  position: number;
+  created_at: string;
+  job_count: number;
+}
+
+export interface TakeRecord {
+  id: string;
+  job_id: string;
+  position: number;
+  created_at: string;
+  engine: string;
+  model: string;
+  preset_id: string;
+  seed: string | null;
+  params: Record<string, unknown>;
+  status: "queued" | "running" | "done" | "failed" | "canceled";
+  error: string;
+  generation_id: number | null;
+  audio_url: string | null;
+  favorite: boolean;
+}
+
+export interface JobRecord {
+  id: string;
+  label_id: string;
+  created_at: string;
+  text: string;
+  voice_id: number | null;
+  character: string | null;
+  mode: string;
+  caption: string;
+  reference_ids: number[];
+  source_generation_id: number | null;
+  dictionary_enabled: boolean;
+  speed: number;
+  silence: number;
+  base_params: Record<string, unknown>;
+  adopted_take_id: string | null;
+  takes: TakeRecord[];
+}
+
+export interface HoldRecord {
+  by: string;
+  reason: string;
+  since: string;
+  until: string | null;
+}
+
+export interface HoldStanding {
+  held: boolean;
+  hold: HoldRecord | null;
+  idle: boolean;
+  queued: number;
+  running: number;
+}
+
+export interface TakeTargetInput {
+  engine?: string;
+  model?: string;
+  preset_id?: string;
+  count?: number;
+  seed?: string;
+  llm?: MioLlmParams;
+}
+
+export interface ScriptSummary {
+  id: string;
+  label_id: string;
+  title: string;
+  revision: number;
+  card_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScriptCardDoc {
+  id: string;
+  text: string;
+  voice_id: number | null;
+  speed: number;
+  silence: number;
+  engine?: string;
+  model?: string;
+  preset_id?: string;
+  caption?: string;
+}
+
+export interface ScriptDoc {
+  cards: ScriptCardDoc[];
+  settings?: Record<string, unknown>;
+  dictionary_enabled: boolean;
+  options: { inherit: boolean; pattern: string; txt: boolean };
+}
+
+export interface ScriptCardStatus {
+  id: string;
+  status: "empty" | "idle" | "queued" | "running" | "done" | "stale" | "failed";
+  stale: boolean;
+  adopted_take_id: string | null;
+  generation_id: number | null;
+  audio_url: string | null;
+  job: JobRecord | null;
+}
+
+export interface MultiScriptState {
+  id: string;
+  label_id: string;
+  title: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  script: ScriptDoc;
+  cards: ScriptCardStatus[];
+}
+
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly log = "",
-  ) {
+  status: number;
+  log?: string;
+
+  constructor(status: number, message: string, log?: string) {
     super(message);
+    this.status = status;
+    this.log = log;
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error;
-    }
-    throw new ApiError(
-      "サーバーに接続できませんでした。サーバーが動いているか確認して、もう一度お試しください。",
-    );
-  }
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
   if (response.status === 204) {
     return undefined as T;
   }
-  const body = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    log?: string;
-  };
-  if (!response.ok) {
-    throw new ApiError(
-      body.error ??
-        `サーバーでエラーが発生しました (HTTP ${response.status})。`,
-      body.log ?? "",
-    );
+  const text = await response.text();
+  let data: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
   }
-  return body as T;
+  if (!response.ok) {
+    const message =
+      (typeof data?.error === "string" && data.error) ||
+      `通信エラー (${response.status})`;
+    const log = typeof data?.log === "string" ? data.log : undefined;
+    throw new ApiError(response.status, message, log);
+  }
+  return data as T;
 }
 
-function sendJson(method: string, body: unknown): RequestInit {
+function jsonInit(method: string, body?: unknown): RequestInit {
   return {
     method,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   };
 }
 
 export const api = {
-  info: (signal?: AbortSignal) => request<Info>("/api/info", { signal }),
-  generate: (body: GenerateRequest) =>
+  info: () => request<Info>("/api/info"),
+
+  // Labels
+  labels: () => request<{ labels: Label[] }>("/api/labels"),
+  createLabel: (name: string) =>
+    request<Label>("/api/labels", jsonInit("POST", { name })),
+  renameLabel: (id: string, name: string) =>
+    request<Label>(
+      `/api/labels/${encodeURIComponent(id)}`,
+      jsonInit("PATCH", { name }),
+    ),
+  reorderLabels: (ids: string[]) =>
+    request<{ labels: Label[] }>("/api/labels/order", jsonInit("PUT", { ids })),
+  deleteLabel: (id: string) =>
+    request<void>(`/api/labels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  // Jobs & Takes
+  jobs: (label?: string) =>
+    request<{ jobs: JobRecord[] }>(
+      label ? `/api/jobs?label=${encodeURIComponent(label)}` : "/api/jobs",
+    ),
+  createJob: (body: Record<string, unknown>) =>
+    request<JobRecord>("/api/jobs", jsonInit("POST", body)),
+  getJob: (id: string) =>
+    request<JobRecord>(`/api/jobs/${encodeURIComponent(id)}`),
+  deleteJob: (id: string) =>
+    request<void>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  addTakes: (jobId: string, body: Record<string, unknown>) =>
+    request<JobRecord>(
+      `/api/jobs/${encodeURIComponent(jobId)}/takes`,
+      jsonInit("POST", body),
+    ),
+  adoptTake: (jobId: string, takeId: string | null) =>
+    request<JobRecord>(
+      `/api/jobs/${encodeURIComponent(jobId)}/adopt`,
+      jsonInit("POST", { take_id: takeId }),
+    ),
+  settleJob: (jobId: string) =>
+    request<{ removed: number; job: JobRecord }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/settle`,
+      { method: "POST" },
+    ),
+  cancelTake: (takeId: string) =>
+    request<TakeRecord>(`/api/takes/${encodeURIComponent(takeId)}/cancel`, {
+      method: "POST",
+    }),
+  retake: (takeId: string) =>
+    request<TakeRecord>(`/api/takes/${encodeURIComponent(takeId)}/retake`, {
+      method: "POST",
+    }),
+  setTakeFavorite: (takeId: string, favorite: boolean) =>
+    request<TakeRecord>(
+      `/api/takes/${encodeURIComponent(takeId)}/favorite`,
+      jsonInit("PUT", { favorite }),
+    ),
+  deleteTake: (takeId: string) =>
+    request<void>(`/api/takes/${encodeURIComponent(takeId)}`, {
+      method: "DELETE",
+    }),
+
+  // Hold
+  getHold: () => request<HoldStanding>("/api/hold"),
+  putHold: (by: string, reason: string, minutes?: number | null) =>
+    request<HoldStanding>(
+      "/api/hold",
+      jsonInit("PUT", { by, reason, minutes: minutes ?? null }),
+    ),
+  deleteHold: (by?: string) =>
+    request<HoldStanding>(
+      by ? `/api/hold?by=${encodeURIComponent(by)}` : "/api/hold",
+      { method: "DELETE" },
+    ),
+
+  // Multi-scripts
+  scripts: (label?: string) =>
+    request<{ scripts: ScriptSummary[] }>(
+      label
+        ? `/api/scripts?label=${encodeURIComponent(label)}`
+        : "/api/scripts",
+    ),
+  createScript: (body: {
+    label_id?: string;
+    title?: string;
+    copy_from?: string;
+  }) => request<MultiScriptState>("/api/scripts", jsonInit("POST", body)),
+  getScriptById: (id: string) =>
+    request<MultiScriptState>(`/api/scripts/${encodeURIComponent(id)}`),
+  putScriptById: (
+    id: string,
+    body: { revision: number; title?: string; script: ScriptDoc },
+  ) =>
+    request<MultiScriptState>(
+      `/api/scripts/${encodeURIComponent(id)}`,
+      jsonInit("PUT", body),
+    ),
+  deleteScriptById: (id: string) =>
+    request<void>(`/api/scripts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  generateScriptCards: (
+    id: string,
+    body?: { card_ids?: string[]; count?: number; targets?: TakeTargetInput[] },
+  ) =>
+    request<{ queued: string[]; state: MultiScriptState }>(
+      `/api/scripts/${encodeURIComponent(id)}/generate`,
+      jsonInit("POST", body ?? {}),
+    ),
+  addCardTakes: (
+    scriptId: string,
+    cardId: string,
+    body: Record<string, unknown>,
+  ) =>
+    request<{ job: JobRecord }>(
+      `/api/scripts/${encodeURIComponent(scriptId)}/cards/${encodeURIComponent(cardId)}/takes`,
+      jsonInit("POST", body),
+    ),
+  adoptCardTake: (scriptId: string, cardId: string, takeId: string | null) =>
+    request<{ job: JobRecord }>(
+      `/api/scripts/${encodeURIComponent(scriptId)}/cards/${encodeURIComponent(cardId)}/adopt`,
+      jsonInit("POST", { take_id: takeId }),
+    ),
+  settleCardTakes: (scriptId: string, cardId: string) =>
+    request<{ removed: number; job: JobRecord }>(
+      `/api/scripts/${encodeURIComponent(scriptId)}/cards/${encodeURIComponent(cardId)}/settle`,
+      { method: "POST" },
+    ),
+  scriptPlaylist: (scriptId: string) =>
+    request<{
+      tracks: {
+        card_id: string;
+        take_id: string;
+        generation_id: number;
+        audio_url: string;
+        text: string;
+      }[];
+    }>(`/api/scripts/${encodeURIComponent(scriptId)}/playlist`),
+
+  // Voices & References & MioTTS Presets
+  voices: () => request<{ voices: Voice[] }>("/api/voices"),
+  addVoice: (body: Record<string, unknown>) =>
+    request<Voice>("/api/voices", jsonInit("POST", body)),
+  renameVoice: (id: number, name: string, revision: number) =>
+    request<Voice>(`/api/voices/${id}`, jsonInit("PATCH", { name, revision })),
+  deleteVoice: (id: number) =>
+    request<void>(`/api/voices/${id}`, { method: "DELETE" }),
+  references: () =>
+    request<{ references: ReferenceAudio[] }>("/api/references"),
+  uploadReference: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request<ReferenceAudio>("/api/references", { method: "POST", body });
+  },
+  mioPresets: () =>
+    request<{ presets: string[]; builtin: string[]; custom: string[] }>(
+      "/api/engines/mio-tts/presets",
+    ),
+  saveMioPreset: (presetId: string, file: File) => {
+    const body = new FormData();
+    body.append("preset_id", presetId);
+    body.append("file", file);
+    return request<{ presets: string[]; custom: string[] }>(
+      "/api/engines/mio-tts/presets",
+      { method: "POST", body },
+    );
+  },
+  saveMioPresetFromAudio: (body: {
+    preset_id: string;
+    generation_id?: number;
+    reference_id?: number;
+  }) =>
+    request<{ presets: string[]; custom: string[] }>(
+      "/api/engines/mio-tts/presets/from-audio",
+      jsonInit("POST", body),
+    ),
+  deleteMioPreset: (presetId: string) =>
+    request<{ deleted: string; presets: string[]; custom: string[] }>(
+      `/api/engines/mio-tts/presets/${encodeURIComponent(presetId)}`,
+      { method: "DELETE" },
+    ),
+
+  // Generations & Dictionary & Unload
+  generate: (body: Record<string, unknown>) =>
     request<{ generations: Generation[]; log: string }>(
       "/api/generate",
-      sendJson("POST", body),
+      jsonInit("POST", body),
     ),
-  generations: (signal?: AbortSignal) =>
+  generations: () =>
     request<{ generations: Generation[]; file_errors: FileError[] }>(
       "/api/generations",
-      { signal },
     ),
   deleteGeneration: (id: number) =>
     request<void>(`/api/generations/${id}`, { method: "DELETE" }),
+  setFavorite: (id: number, favorite: boolean) =>
+    request<Generation>(
+      `/api/generations/${id}/favorite`,
+      jsonInit("PUT", { favorite }),
+    ),
   cleanupGenerations: () =>
     request<{ deleted: number }>("/api/generations/cleanup", {
       method: "POST",
     }),
-  setFavorite: (id: number, favorite: boolean) =>
-    request<Generation>(
-      `/api/generations/${id}/favorite`,
-      sendJson("PUT", { favorite }),
-    ),
-  voices: (signal?: AbortSignal) =>
-    request<{ voices: Voice[] }>("/api/voices", { signal }),
-  addVoice: (body: {
-    name: string;
-    model: string;
-    caption: string;
-    generation_id?: number;
-    reference_id?: number;
-  }) => request<Voice>("/api/voices", sendJson("POST", body)),
-  renameVoice: (voice: Voice, name: string) =>
-    request<Voice>(
-      `/api/voices/${voice.id}`,
-      sendJson("PATCH", { name, revision: voice.revision }),
-    ),
-  deleteVoice: (id: number) =>
-    request<void>(`/api/voices/${id}`, { method: "DELETE" }),
-  script: (signal?: AbortSignal) =>
-    request<ScriptState>("/api/script", { signal }),
-  saveScript: (revision: number, script: Script) =>
-    request<ScriptState>("/api/script", sendJson("PUT", { revision, script })),
-  generateScript: (revision: number, target: string) =>
-    request<ScriptState>(
-      "/api/script/generate",
-      sendJson("POST", { revision, target }),
-    ),
-  stopScript: () =>
-    request<ScriptState>("/api/script/stop", { method: "POST" }),
-  playlist: (from?: string) =>
-    request<{ items: { id: string; audio_url: string }[] }>(
-      `/api/script/playlist${from ? `?from=${encodeURIComponent(from)}` : ""}`,
-    ),
-  /** The joined WAV or the ZIP of every card, as a file for the browser to save. */
-  exportScript: async (kind: "wav" | "zip"): Promise<Blob> => {
-    let response: Response;
-    try {
-      response = await fetch(`/api/script/export?kind=${kind}`);
-    } catch {
-      throw new ApiError(
-        "サーバーに接続できませんでした。サーバーが動いているか確認して、もう一度お試しください。",
-      );
-    }
-    if (!response.ok) {
-      const body = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
-      throw new ApiError(body.error ?? "保存できませんでした。");
-    }
-    return response.blob();
-  },
-  uploadReference: (file: File) => {
-    const form = new FormData();
-    form.append("file", file);
-    return request<Reference>("/api/references", {
-      method: "POST",
-      body: form,
-    });
-  },
-  dictionary: (signal?: AbortSignal) =>
-    request<{ entries: DictionaryEntry[] }>("/api/dictionary", { signal }),
-  saveEntry: (word: string, reading: string) =>
+  dictionary: () => request<{ entries: DictionaryEntry[] }>("/api/dictionary"),
+  putDictionary: (word: string, reading: string) =>
     request<{ message: string; entries: DictionaryEntry[] }>(
       "/api/dictionary",
-      sendJson("PUT", { word, reading }),
+      jsonInit("PUT", { word, reading }),
     ),
-  deleteEntry: (word: string) =>
+  deleteDictionary: (word: string) =>
     request<{ message: string; entries: DictionaryEntry[] }>(
       `/api/dictionary/${encodeURIComponent(word)}`,
       { method: "DELETE" },
     ),
-  preview: (text: string, enabled: boolean) =>
+  previewDictionary: (text: string, enabled: boolean) =>
     request<{ text: string }>(
       "/api/dictionary/preview",
-      sendJson("POST", { text, enabled }),
+      jsonInit("POST", { text, enabled }),
     ),
-  unload: () => request<{ message: string }>("/api/unload", { method: "POST" }),
+  unload: (engine?: string) =>
+    request<{ message: string; unloaded?: string[] }>(
+      "/api/unload",
+      engine ? jsonInit("POST", { engine }) : { method: "POST" },
+    ),
 };
-
-export function downloadUrl(generation: Generation): string {
-  return `${generation.audio_url}?download=1`;
-}

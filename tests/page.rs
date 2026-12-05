@@ -22,14 +22,14 @@ impl Drop for ChildGuard {
     }
 }
 
-fn start_stub_engine() -> (ChildGuard, String) {
+fn spawn_py_stub(rel: &str) -> (ChildGuard, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut child = Command::new("python3")
-        .arg(root.join("tests/support/stub_engine.py"))
+        .arg(root.join(rel))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("python3 runs stub_engine.py");
+        .expect("python3 runs stub");
     let mut port = String::new();
     std::io::BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut port)
@@ -40,14 +40,16 @@ fn start_stub_engine() -> (ChildGuard, String) {
     )
 }
 
-async fn start_server(engine_url: &str) -> (ChildGuard, tempfile::TempDir, String) {
+async fn start_server(irodori_url: &str, mio_url: &str) -> (ChildGuard, tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let config_path = dir.path().join("config.yaml");
     let state_dir = dir.path().join("state");
     std::fs::write(
         &config_path,
-        format!("port: {port}\nengines:\n  irodori:\n    url: {engine_url}\n"),
+        format!(
+            "port: {port}\nengines:\n  irodori:\n    url: {irodori_url}\n  mio-tts:\n    url: {mio_url}\n"
+        ),
     )
     .unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_voice-desk"))
@@ -81,20 +83,24 @@ async fn start_server(engine_url: &str) -> (ChildGuard, tempfile::TempDir, Strin
 fn main() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let (_engine, engine_url) = start_stub_engine();
-        let (_server, _dir, base) = start_server(&engine_url).await;
+        let (_irodori, irodori_url) = spawn_py_stub("tests/support/stub_engine.py");
+        let (_mio, mio_url) = spawn_py_stub("tests/support/stub_miotts.py");
+        let (_server, _dir, base) = start_server(&irodori_url, &mio_url).await;
         let page = Page::start().await;
 
-        // 1. Desktop layout & page navigation across all routes with zero horizontal overflow.
+        // 1. Desktop Sumi (dark) across all 6 routes with zero horizontal overflow.
         page.viewport(1280, 800).await;
         for (path, label) in [
-            ("/", "home"),
+            ("/", "workbench"),
+            ("/scripts", "scripts"),
             ("/voices", "voices"),
             ("/dictionary", "dictionary"),
             ("/history", "history"),
-            ("/credits", "credits"),
+            ("/settings", "settings"),
         ] {
             page.goto(&format!("{base}{path}")).await;
+            page.eval("document.documentElement.dataset.theme = 'dark'; return true;")
+                .await;
             page.until(
                 "return document.title.includes('voice-desk') && document.querySelector('main') !== null;",
                 label,
@@ -109,13 +115,21 @@ fn main() {
                 overflow <= 1.0,
                 "desktop horizontal overflow on {path}: {overflow}px"
             );
-            page.shot(&format!("desktop-{label}")).await;
+            page.shot(&format!("desktop-dark-{label}")).await;
         }
 
-        // 2. Mobile 320px width: zero horizontal overflow.
+        // 2. Desktop Kinari (light) theme verification.
+        page.goto(&format!("{base}/")).await;
+        page.eval("document.documentElement.dataset.theme = 'light'; return true;")
+            .await;
+        page.shot("desktop-light-workbench").await;
+
+        // 3. Mobile 320px width: zero horizontal overflow across key routes.
         page.viewport(320, 640).await;
-        for (path, label) in [("/", "home"), ("/voices", "voices"), ("/history", "history")] {
+        for (path, label) in [("/", "workbench"), ("/scripts", "scripts"), ("/voices", "voices")] {
             page.goto(&format!("{base}{path}")).await;
+            page.eval("document.documentElement.dataset.theme = 'dark'; return true;")
+                .await;
             page.until(
                 "return document.querySelector('main') !== null;",
                 &format!("mobile-{label}"),
@@ -130,7 +144,7 @@ fn main() {
                 overflow <= 1.0,
                 "mobile 320px horizontal overflow on {path}: {overflow}px"
             );
-            page.shot(&format!("mobile-{label}")).await;
+            page.shot(&format!("mobile-dark-{label}")).await;
         }
 
         page.close().await;

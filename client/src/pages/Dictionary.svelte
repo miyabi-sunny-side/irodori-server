@@ -1,291 +1,195 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { api, ApiError, type DictionaryEntry } from "../lib/api";
-  import ConfirmModal from "../lib/ConfirmModal.svelte";
   import Icon from "../lib/Icon.svelte";
 
-  type ListState = "loading" | "empty" | "error" | "success";
-
-  const EXAMPLES = [
-    ["Irodori", "いろどり"],
-    ["TTS", "てぃーてぃーえす"],
-    ["日本橋", "にほんばし"],
-  ] as const;
-
   let entries = $state<DictionaryEntry[]>([]);
-  let listState = $state<ListState>("loading");
   let word = $state("");
   let reading = $state("");
+  let previewInput = $state("");
+  let previewOutput = $state("");
+  let error = $state("");
   let message = $state("");
-  let failed = $state(false);
-  let saving = $state(false);
-  let pending = $state<DictionaryEntry | null>(null);
-  let returnFocus: HTMLElement | null = null;
-  let wordInput = $state<HTMLInputElement | undefined>();
 
-  function show(result: { message: string; entries: DictionaryEntry[] }) {
-    entries = result.entries;
-    listState = entries.length === 0 ? "empty" : "success";
-    message = result.message;
-    failed = false;
-  }
-
-  function fail(error: unknown, fallback: string) {
-    message = error instanceof ApiError ? error.message : fallback;
-    failed = true;
-  }
-
-  async function load() {
-    listState = "loading";
-    try {
-      entries = (await api.dictionary()).entries;
-      listState = entries.length === 0 ? "empty" : "success";
-    } catch {
-      listState = "error";
-    }
-  }
-
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    saving = true;
-    try {
-      show(await api.saveEntry(word, reading));
-    } catch (error) {
-      fail(error, "登録できませんでした。");
-    } finally {
-      saving = false;
-    }
-  }
-
-  function edit(entry: DictionaryEntry) {
-    word = entry.word;
-    reading = entry.reading;
-    wordInput?.focus();
-  }
-
-  function askDelete(entry: DictionaryEntry, event: MouseEvent) {
-    returnFocus = event.currentTarget as HTMLElement;
-    pending = entry;
-  }
-
-  async function confirmDelete() {
-    const entry = pending;
-    pending = null;
-    if (!entry) {
-      return;
-    }
-    try {
-      show(await api.deleteEntry(entry.word));
-    } catch (error) {
-      fail(error, "削除できませんでした。");
-    }
-    wordInput?.focus();
-  }
-
-  function cancelDelete() {
-    pending = null;
-    returnFocus?.focus();
-  }
-
-  $effect(() => {
+  onMount(() => {
     void load();
   });
+
+  async function load() {
+    try {
+      const res = await api.dictionary();
+      entries = res.entries ?? [];
+    } catch (err) {
+      error =
+        err instanceof ApiError ? err.message : "辞書を読み込めませんでした。";
+    }
+  }
+
+  async function submit(event: Event) {
+    event.preventDefault();
+    error = "";
+    message = "";
+    try {
+      const res = await api.putDictionary(word, reading);
+      entries = res.entries;
+      message = res.message;
+      word = "";
+      reading = "";
+    } catch (err) {
+      error = err instanceof ApiError ? err.message : "登録できませんでした。";
+    }
+  }
+
+  async function remove(target: string) {
+    error = "";
+    const res = await api.deleteDictionary(target);
+    entries = res.entries;
+    message = res.message;
+  }
+
+  async function runPreview() {
+    const res = await api.previewDictionary(previewInput, true);
+    previewOutput = res.text;
+  }
 </script>
 
-<div class="content">
-  <p class="lead">
-    名前や略語など、読み間違えやすい表記と読み方を登録します。登録内容は再起動しても残ります。
-  </p>
-  <form class="entry-form" onsubmit={save}>
-    <div class="inputs">
-      <div class="field">
-        <label for="word">表記</label>
+<div class="dict-layout">
+  <section class="card" aria-label="読み方の登録">
+    <h2>読み方を登録</h2>
+    <form class="dict-form" onsubmit={submit}>
+      <label class="field">
+        <span>単語</span>
         <input
-          id="word"
-          class="input"
-          placeholder="例：Irodori"
+          type="text"
           bind:value={word}
-          bind:this={wordInput}
-          aria-describedby="word-help"
+          required
+          placeholder="例: MioTTS"
         />
-        <p id="word-help" class="help">
-          文章の中で置き換えたい文字です。大文字・小文字も区別します。
-        </p>
-      </div>
-      <div class="field">
-        <label for="reading">読み方</label>
+      </label>
+      <label class="field">
+        <span>読み方</span>
         <input
-          id="reading"
-          class="input"
-          placeholder="例：いろどり"
+          type="text"
           bind:value={reading}
-          aria-describedby="reading-help"
+          required
+          placeholder="例: みおてぃーてぃーえす"
         />
-        <p id="reading-help" class="help">
-          ひらがな・カタカナなどで読み方を書きます。アクセントの指定機能ではありません。
-        </p>
-      </div>
-    </div>
-    <div class="examples">
-      <span class="help">入力例（押すと入力欄に入ります）</span>
-      {#each EXAMPLES as [exampleWord, exampleReading] (exampleWord)}
-        <button
-          class="btn example"
-          type="button"
-          onclick={() => {
-            word = exampleWord;
-            reading = exampleReading;
-          }}>{exampleWord} → {exampleReading}</button
-        >
-      {/each}
-    </div>
-    <div class="actions">
-      <button class="btn btn-primary" type="submit" disabled={saving}
-        >登録・更新</button
-      >
-      {#if message}
-        <p class="result" class:error={failed} role="status">{message}</p>
+      </label>
+      {#if error}
+        <p class="alert" role="alert">{error}</p>
       {/if}
-    </div>
-  </form>
+      {#if message}
+        <p class="notice" role="status">{message}</p>
+      {/if}
+      <button type="submit" class="primary">登録</button>
+    </form>
 
-  <h2>登録済みの読み方</h2>
-  <div data-state={listState}>
-    {#if listState === "loading"}
-      <p class="state">
-        <span class="spinner" aria-hidden="true"></span>読み込み中…
-      </p>
-    {:else if listState === "empty"}
-      <p class="state">まだ登録はありません。</p>
-    {:else if listState === "error"}
-      <div class="state-wrap">
-        <p class="state error">読み辞書を読み込めませんでした。</p>
-        <button class="btn" type="button" onclick={() => void load()}>
-          再読み込み
-        </button>
-      </div>
+    <details class="preview-box">
+      <summary>適用プレビュー</summary>
+      <textarea
+        rows="2"
+        bind:value={previewInput}
+        placeholder="変換を試す文章を入力..."></textarea>
+      <button type="button" onclick={runPreview}>変換結果を見る</button>
+      {#if previewOutput}
+        <p class="preview-out">{previewOutput}</p>
+      {/if}
+    </details>
+  </section>
+
+  <section class="card" aria-label="登録済み一覧">
+    <h2>登録済み <span class="muted tabular">({entries.length})</span></h2>
+    {#if entries.length === 0}
+      <p class="muted">まだ単語は登録されていません。</p>
     {:else}
-      <table class="entries">
-        <thead>
-          <tr
-            ><th>表記</th><th>読み方</th><th
-              ><span class="visually-hidden">操作</span></th
-            ></tr
-          >
-        </thead>
-        <tbody>
-          {#each entries as entry (entry.word)}
-            <tr>
-              <td>{entry.word}</td>
-              <td>{entry.reading}</td>
-              <td class="row-actions">
-                <button
-                  class="icon-btn"
-                  type="button"
-                  aria-label={`${entry.word}を編集`}
-                  onclick={() => edit(entry)}><Icon name="pencil" /></button
-                >
-                <button
-                  class="icon-btn"
-                  type="button"
-                  aria-label={`${entry.word}を削除`}
-                  onclick={(event) => askDelete(entry, event)}
-                  ><Icon name="trash" /></button
-                >
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <ul class="entry-list">
+        {#each entries as entry (entry.word)}
+          <li>
+            <span class="entry-word">{entry.word}</span>
+            <span class="muted">{entry.reading}</span>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label={`${entry.word} を削除`}
+              onclick={() => remove(entry.word)}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          </li>
+        {/each}
+      </ul>
     {/if}
-  </div>
-  <p class="help rules">
-    置き換えのルール：文章中の一致する部分を置換します。長い表記を優先し、置換後の文字は再置換しません。短い表記は別の単語にも一致するため、音声作成の「読み辞書を反映した文章を確認」で確かめてください。声の説明や元の入力文は変更しません。
-  </p>
+  </section>
 </div>
 
-{#if pending}
-  <ConfirmModal
-    title="読み方の削除"
-    confirmLabel="削除する"
-    onconfirm={() => void confirmDelete()}
-    oncancel={cancelDelete}
-  >
-    「{pending.word}」の読み方（{pending.reading}）を削除しますか？
-  </ConfirmModal>
-{/if}
-
 <style lang="sass">
-  .lead
-    margin: 0 0 var(--sp-4)
-    font-size: var(--fs-sm)
-    color: var(--c-muted)
+  .dict-layout
+    display: grid
+    grid-template-columns: 360px minmax(0, 1fr)
+    gap: var(--sp-4)
+    align-items: start
 
-  .entry-form
+  h2
+    margin: 0 0 var(--sp-3)
+    font-size: var(--fs-md)
+
+  .dict-form
     display: flex
     flex-direction: column
     gap: var(--sp-3)
 
-  .inputs
-    display: grid
-    gap: var(--sp-3)
-
-  @media (min-width: 768px)
-    .inputs
-      grid-template-columns: 1fr 1fr
-
-  .examples
+  .field
     display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-
-  .example
-    padding: var(--sp-1) var(--sp-2)
+    flex-direction: column
+    gap: 4px
     font-size: var(--fs-sm)
-    font-weight: 400
 
-  .actions
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-3)
-
-  .result
+  .notice
     margin: 0
     font-size: var(--fs-sm)
+    color: var(--c-accent-ink)
+
+  .preview-box
+    margin-top: var(--sp-4)
+    border-top: 1px solid var(--c-border-subtle)
+    padding-top: var(--sp-3)
+    display: flex
+    flex-direction: column
+    gap: 8px
+
+  .preview-box summary
+    font-size: var(--fs-sm)
     color: var(--c-muted)
+    cursor: pointer
 
-    &.error
-      color: var(--c-danger)
-
-  h2
-    margin: var(--sp-5) 0 var(--sp-2)
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  .entries
-    width: 100%
-    border-collapse: collapse
+  .preview-out
+    margin: 0
+    padding: 8px
+    background: var(--c-wash-base)
+    border-radius: var(--radius-sm)
     font-size: var(--fs-sm)
 
-    th, td
-      padding: var(--sp-1) var(--sp-2)
-      border-bottom: 1px solid var(--c-border)
-      text-align: left
-      overflow-wrap: anywhere
+  .entry-list
+    list-style: none
+    margin: 0
+    padding: 0
+    display: flex
+    flex-direction: column
+    gap: 4px
 
-    th
-      color: var(--c-muted)
-      font-weight: 500
+  .entry-list li
+    display: grid
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto
+    align-items: center
+    gap: var(--sp-2)
+    padding: 6px 8px
+    border-radius: var(--radius-sm)
+    background: var(--c-wash-base)
 
-  .row-actions
-    width: 80px
-    white-space: nowrap
+  .entry-word
+    font-weight: 500
 
-    button
-      display: inline-flex
-
-  .rules
-    margin-top: var(--sp-4)
+  @media (max-width: 1023px)
+    .dict-layout
+      grid-template-columns: minmax(0, 1fr)
 </style>

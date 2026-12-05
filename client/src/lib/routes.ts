@@ -7,16 +7,34 @@ interface RouteDef {
   pattern: RegExp;
   params: string[];
   title: string;
+  path: string;
 }
 
-// The index order matches the pages rendered by App.svelte.
+// Index order matches pages rendered by App.svelte:
+// 0: Workbench (/), 1: Scripts (/scripts), 2: Voices (/voices),
+// 3: Dictionary (/dictionary), 4: History (/history), 5: Settings (/settings)
 export const routes: RouteDef[] = [
-  { pattern: /^\/$/, params: [], title: "音声作成" },
-  { pattern: /^\/dictionary$/, params: [], title: "読み辞書" },
-  { pattern: /^\/history$/, params: [], title: "生成履歴" },
-  { pattern: /^\/credits$/, params: [], title: "クレジット・利用条件" },
-  // The former お手本 page became the voices.
-  { pattern: /^\/(voices|references)$/, params: [], title: "声の登録" },
+  { pattern: /^\/$/, params: [], title: "試聴・比較", path: "/" },
+  { pattern: /^\/scripts$/, params: [], title: "台本", path: "/scripts" },
+  {
+    pattern: /^\/(voices|references)$/,
+    params: [],
+    title: "話者・声",
+    path: "/voices",
+  },
+  {
+    pattern: /^\/dictionary$/,
+    params: [],
+    title: "読み辞書",
+    path: "/dictionary",
+  },
+  { pattern: /^\/history$/, params: [], title: "履歴", path: "/history" },
+  {
+    pattern: /^\/(settings|credits)$/,
+    params: [],
+    title: "設定・クレジット",
+    path: "/settings",
+  },
 ];
 
 export function matchRoute(pathname: string): RouteMatch {

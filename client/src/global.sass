@@ -1,26 +1,28 @@
-// Sumi design system tokens — the implementation of ../DESIGN.md.
-// :root IS Sumi (dark), the default. Kinari (light) is emitted twice from
-// one mixin: once for the explicit choice (data-theme="light"), once for
-// the OS preference when no explicit choice is set. data-theme="dark" must
-// win over an OS light preference, hence the :not() guard.
+// Sumi / Kinari design system tokens — aligned with image-desk / video-desk.
+// :root IS Sumi (dark), the default. Kinari (light) applies via data-theme="light"
+// or OS prefers-color-scheme: light when data-theme="dark" is not set.
 
 =kinari-tokens
   color-scheme: light
-  --c-surface: #faf6ef
-  --c-surface-raised: #fffdf8
-  --c-on-surface: #3a2f28
-  --c-muted: #6f6257
-  --c-border: #e3d9c9
-  --c-scrim: rgba(58, 47, 40, 0.4)
-  --c-accent: #1d6f5c
-  --c-accent-subtle: rgba(29, 111, 92, 0.1)
-  --c-link: #14506e
-  --c-danger: #9c2b1d
-  --c-danger-subtle: #f9e9e4
-  --c-wash-base: #f6efe0
-  --c-wash-raised: #faf4ea
-  --c-hover-1: rgba(29, 111, 92, 0.1)
-  --c-hover-2: rgba(29, 111, 92, 0.16)
+  --c-surface: #f7f6f2
+  --c-surface-raised: #ffffff
+  --c-input: #f7f6f2
+  --c-on-surface: #262b2d
+  --c-muted: #5e676c
+  --c-border: #dcdad2
+  --c-border-subtle: #e7e5de
+  --c-scrim: rgba(38, 43, 45, 0.42)
+  --c-accent: #167966
+  --c-accent-ink: #167966
+  --c-on-accent: #ffffff
+  --c-accent-subtle: rgba(22, 121, 102, 0.1)
+  --c-link: #145c50
+  --c-danger: #b83227
+  --c-danger-subtle: #faeaea
+  --c-wash-base: #efeee8
+  --c-wash-raised: #efeee8
+  --c-hover-1: rgba(22, 121, 102, 0.08)
+  --c-hover-2: rgba(22, 121, 102, 0.14)
 
 :root
   color-scheme: dark
@@ -38,23 +40,28 @@
   --radius-md: 8px
   --radius-lg: 12px
   --radius-full: 9999px
-  --header-h: 48px
-  --subheader-h: 40px
-  --c-surface: #191919
-  --c-surface-raised: #232323
-  --c-on-surface: #e6e6e6
-  --c-muted: #9a9a9a
-  --c-border: #333333
-  --c-scrim: rgba(0, 0, 0, 0.6)
-  --c-accent: #3cc4a4
-  --c-accent-subtle: rgba(60, 196, 164, 0.15)
-  --c-link: #7fdbff
-  --c-danger: #ff6b6b
-  --c-danger-subtle: #3a1a1a
-  --c-wash-base: #232323
-  --c-wash-raised: var(--c-surface)
-  --c-hover-1: #333333
-  --c-hover-2: #3d3d3d
+  --rail-w: 68px
+  --header-h: 44px
+  --mobile-bar-h: 48px
+  --c-surface: #111416
+  --c-surface-raised: #1d2227
+  --c-input: #12161a
+  --c-on-surface: #e8eef2
+  --c-muted: #8d99a6
+  --c-border: #2c333b
+  --c-border-subtle: #22282f
+  --c-scrim: rgba(6, 9, 11, 0.65)
+  --c-accent: #2fb59b
+  --c-accent-ink: #67d9c2
+  --c-on-accent: #091d19
+  --c-accent-subtle: rgba(47, 181, 155, 0.14)
+  --c-link: #67d9c2
+  --c-danger: #f06a6a
+  --c-danger-subtle: #331b1d
+  --c-wash-base: #161a1e
+  --c-wash-raised: #161a1e
+  --c-hover-1: #242a30
+  --c-hover-2: #2c333b
 
 :root[data-theme="light"]
   +kinari-tokens
@@ -66,187 +73,157 @@
 *, *::before, *::after
   box-sizing: border-box
 
-body
+html, body
   margin: 0
+  padding: 0
+  min-height: 100%
   background: var(--c-surface)
   color: var(--c-on-surface)
-  font-family: system-ui, sans-serif
-  font-size: var(--fs-lg)
-  line-height: 1.6
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif
+  font-size: var(--fs-md)
+  line-height: 1.5
+  overflow-x: hidden
 
 a
   color: var(--c-link)
+  text-decoration: none
 
-// Focus ring: defined once, replaces the UA default everywhere.
+a:hover
+  text-decoration: underline
+
 :focus-visible
   outline: 2px solid var(--c-accent)
   outline-offset: 2px
 
-:focus:not(:focus-visible)
-  outline: none
+button, input, select, textarea
+  font: inherit
+  color: inherit
+  accent-color: var(--c-accent)
 
-// Shared component recipes (DESIGN.md, Components).
-.content
-  max-width: 720px
-  margin: 0 auto
-  padding: var(--sp-4) var(--sp-3)
-
-@media (min-width: 768px)
-  .content
-    padding: var(--sp-5) var(--sp-3)
-
-.btn
-  padding: var(--sp-2) 14px
+button
+  cursor: pointer
+  background: transparent
   border: 1px solid var(--c-border)
   border-radius: var(--radius-sm)
-  background: var(--c-surface-raised)
-  color: var(--c-on-surface)
-  font-size: var(--fs-md)
-  font-weight: 500
-  line-height: 1.2
-  cursor: pointer
+  padding: 6px 12px
+  min-height: 34px
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  gap: 6px
+  transition: background 120ms ease, border-color 120ms ease
 
-.btn:hover:not(:disabled)
+button:hover:not(:disabled)
   background: var(--c-hover-1)
 
-.btn:active:not(:disabled)
-  background: var(--c-hover-2)
+button:disabled
+  opacity: 0.45
+  cursor: not-allowed
 
-.btn:disabled, .icon-btn:disabled
-  opacity: 0.5
-  cursor: default
-
-.btn-primary
+button.primary
+  background: var(--c-accent)
   border-color: var(--c-accent)
-  background: var(--c-accent)
-  color: var(--c-surface-raised)
+  color: var(--c-on-accent)
+  font-weight: 600
 
-.btn-primary:hover:not(:disabled)
+button.primary:hover:not(:disabled)
+  filter: brightness(1.06)
   background: var(--c-accent)
-  filter: brightness(1.08)
 
-.btn-danger
+button.quiet
+  border-color: transparent
+  background: transparent
+  color: var(--c-muted)
+
+button.quiet:hover:not(:disabled)
+  background: var(--c-hover-1)
+  color: var(--c-on-surface)
+
+button.danger
+  border-color: var(--c-danger)
+  color: var(--c-danger)
+  background: transparent
+
+button.danger:hover:not(:disabled)
+  background: var(--c-danger-subtle)
+
+button.icon-btn
+  padding: 6px
+  min-width: 34px
+  min-height: 34px
+  border-color: transparent
+  color: var(--c-muted)
+
+button.icon-btn:hover:not(:disabled)
+  background: var(--c-hover-1)
+  color: var(--c-on-surface)
+
+input[type="text"], input[type="number"], input[type="search"], select, textarea
+  background: var(--c-input)
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-sm)
+  padding: 7px 10px
+  width: 100%
+  min-width: 0
+
+textarea
+  resize: vertical
+  line-height: 1.55
+
+.tabular
+  font-variant-numeric: tabular-nums
+
+.muted
+  color: var(--c-muted)
+
+.card
+  background: var(--c-surface-raised)
+  border: 1px solid var(--c-border-subtle)
+  border-radius: var(--radius-md)
+  padding: var(--sp-4)
+
+.pill
+  display: inline-flex
+  align-items: center
+  gap: 4px
+  font-size: var(--fs-xs)
+  padding: 2px 8px
+  border-radius: var(--radius-full)
+  border: 1px solid var(--c-border)
+  background: var(--c-wash-base)
+  color: var(--c-muted)
+  white-space: nowrap
+
+.pill.accent
+  border-color: var(--c-accent)
+  background: var(--c-accent-subtle)
+  color: var(--c-accent-ink)
+
+.pill.danger
   border-color: var(--c-danger)
   background: var(--c-danger-subtle)
   color: var(--c-danger)
 
-.btn-danger:hover:not(:disabled)
-  background: var(--c-danger-subtle)
-  filter: brightness(1.08)
-
-// Form fields (DESIGN.md, 入力欄): label above, caption help below.
-.field
-  display: flex
-  flex-direction: column
-  gap: var(--sp-1)
-  min-width: 0
-
-.field > label, .label
-  font-size: var(--fs-md)
-  font-weight: 500
-  line-height: 1.2
-
-.help
-  margin: 0
-  font-size: var(--fs-xs)
-  line-height: 1.4
-  color: var(--c-muted)
-
-.help.error
-  color: var(--c-danger)
-
-.input
-  width: 100%
-  padding: var(--sp-2)
-  border: 1px solid var(--c-border)
-  border-radius: var(--radius-sm)
-  background: var(--c-surface)
-  color: var(--c-on-surface)
-  font: inherit
-  font-size: var(--fs-lg)
-  line-height: 1.5
-
-.input:focus
-  border-color: var(--c-accent)
-
-.input[readonly]
-  color: var(--c-muted)
-
-textarea.input
-  resize: vertical
-
-.check
-  display: inline-flex
-  align-items: center
-  gap: var(--sp-2)
-  font-size: var(--fs-sm)
-  cursor: pointer
-
-  input
-    width: 18px
-    height: 18px
-    margin: 0
-    accent-color: var(--c-accent)
-
-.error-banner
-  padding: var(--sp-2)
-  border-radius: var(--radius-sm)
+.alert
+  padding: var(--sp-3) var(--sp-4)
+  border-radius: var(--radius-md)
+  border: 1px solid var(--c-danger)
   background: var(--c-danger-subtle)
   color: var(--c-danger)
   font-size: var(--fs-sm)
 
-.visually-hidden
+.sr-only
   position: absolute
   width: 1px
   height: 1px
-  overflow: hidden
-  clip-path: inset(50%)
-  white-space: nowrap
-
-.icon-btn
-  display: inline-flex
-  align-items: center
-  justify-content: center
-  width: 36px
-  height: 36px
   padding: 0
-  border: none
-  border-radius: var(--radius-sm)
-  background: transparent
-  color: var(--c-on-surface)
-  cursor: pointer
-
-.icon-btn:hover
-  background: var(--c-hover-1)
-
-.state-wrap
-  text-align: center
-
-.state
-  margin: var(--sp-5) 0 var(--sp-3)
-  text-align: center
-  font-size: var(--fs-sm)
-  color: var(--c-muted)
-
-.state.error
-  color: var(--c-danger)
-
-.spinner
-  display: inline-block
-  width: 1.1rem
-  height: 1.1rem
-  margin-right: var(--sp-2)
-  border: 1.5px solid var(--c-accent)
-  border-right-color: transparent
-  border-radius: var(--radius-full)
-  vertical-align: -0.2em
-  animation: spin 0.8s linear infinite
-
-@keyframes spin
-  to
-    transform: rotate(360deg)
+  margin: -1px
+  overflow: hidden
+  clip: rect(0, 0, 0, 0)
+  white-space: nowrap
+  border: 0
 
 @media (prefers-reduced-motion: reduce)
   *, *::before, *::after
-    animation: none !important
-    transition: none !important
+    animation-duration: 0.01ms !important
+    transition-duration: 0.01ms !important

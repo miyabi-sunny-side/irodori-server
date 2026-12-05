@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from "./Icon.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
   import Modal from "./Modal.svelte";
   import { loadTheme, saveTheme, type ThemeChoice } from "./theme";
 
@@ -7,7 +7,7 @@
 
   let choice = $state<ThemeChoice>(loadTheme());
 
-  const options: { value: ThemeChoice; label: string; icon: string }[] = [
+  const options: { value: ThemeChoice; label: string; icon: IconName }[] = [
     { value: "system", label: "自動", icon: "monitor" },
     { value: "light", label: "ライト", icon: "sun" },
     { value: "dark", label: "ダーク", icon: "moon" },

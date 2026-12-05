@@ -63,7 +63,7 @@ export function defaultRequest(): GenerateRequest {
 /** Trims the free-text fields before a request is sent. */
 export function trimRequest(request: GenerateRequest): GenerateRequest {
   const trimmed = Object.fromEntries(
-    TRIMMED_FIELDS.map((key) => [key, request[key].trim()]),
+    TRIMMED_FIELDS.map((key) => [key, String(request[key] ?? "").trim()]),
   );
   return { ...request, ...trimmed };
 }
