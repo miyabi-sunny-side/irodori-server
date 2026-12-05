@@ -11,12 +11,14 @@ pub mod cli;
 pub mod config;
 pub mod db;
 pub mod db_queue;
+pub mod db_scripts;
 pub mod dictionary;
 pub mod engine;
 pub mod generation;
 pub mod queue;
 pub mod queue_api;
 pub mod script;
+pub mod scripts_api;
 
 use std::{
     path::{Path, PathBuf},
@@ -241,7 +243,23 @@ impl AppState {
 }
 
 pub fn app(state: AppState) -> Router {
-    let api = Router::new()
+    let api = studio_routes()
+        .merge(script_routes())
+        .merge(queue_routes())
+        .fallback(api_not_found)
+        .with_state(state);
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api", axum::routing::any(api_not_found))
+        .route("/api/", axum::routing::any(api_not_found))
+        .nest("/api", api)
+        .fallback_service(get(ui))
+        .layer(TraceLayer::new_for_http())
+}
+
+fn studio_routes() -> Router<AppState> {
+    Router::new()
         .route("/health", get(api_health))
         .route("/info", get(info))
         .route("/generate", post(generate))
@@ -278,6 +296,14 @@ pub fn app(state: AppState) -> Router {
             "/engines/mio-tts/presets/{preset_id}",
             delete(delete_miotts_preset),
         )
+        .route("/dictionary", get(get_dictionary).put(put_dictionary))
+        .route("/dictionary/preview", post(preview_dictionary))
+        .route("/dictionary/{word}", delete(delete_dictionary))
+        .route("/unload", post(unload))
+}
+
+fn script_routes() -> Router<AppState> {
+    Router::new()
         .route(
             "/script",
             get(get_script)
@@ -288,9 +314,39 @@ pub fn app(state: AppState) -> Router {
         .route("/script/stop", post(stop_script))
         .route("/script/playlist", get(script_playlist))
         .route("/script/export", get(export_script))
-        .route("/dictionary", get(get_dictionary).put(put_dictionary))
-        .route("/dictionary/preview", post(preview_dictionary))
-        .route("/dictionary/{word}", delete(delete_dictionary))
+        .route(
+            "/scripts",
+            get(scripts_api::list_scripts).post(scripts_api::create_script),
+        )
+        .route(
+            "/scripts/{id}",
+            get(scripts_api::get_script)
+                .put(scripts_api::put_script)
+                .delete(scripts_api::delete_script)
+                .layer(DefaultBodyLimit::max(MAX_SCRIPT_BYTES)),
+        )
+        .route(
+            "/scripts/{id}/generate",
+            post(scripts_api::generate_script_cards),
+        )
+        .route(
+            "/scripts/{id}/cards/{card_id}/takes",
+            post(scripts_api::add_card_takes),
+        )
+        .route(
+            "/scripts/{id}/cards/{card_id}/adopt",
+            post(scripts_api::adopt_card_take),
+        )
+        .route(
+            "/scripts/{id}/cards/{card_id}/settle",
+            post(scripts_api::settle_card_takes),
+        )
+        .route("/scripts/{id}/playlist", get(scripts_api::script_playlist))
+        .route("/scripts/{id}/export", get(scripts_api::export_script))
+}
+
+fn queue_routes() -> Router<AppState> {
+    Router::new()
         .route(
             "/labels",
             get(queue_api::list_labels).post(queue_api::create_label),
@@ -321,17 +377,6 @@ pub fn app(state: AppState) -> Router {
                 .put(queue_api::put_hold)
                 .delete(queue_api::delete_hold),
         )
-        .route("/unload", post(unload))
-        .fallback(api_not_found)
-        .with_state(state);
-
-    Router::new()
-        .route("/healthz", get(healthz))
-        .route("/api", axum::routing::any(api_not_found))
-        .route("/api/", axum::routing::any(api_not_found))
-        .nest("/api", api)
-        .fallback_service(get(ui))
-        .layer(TraceLayer::new_for_http())
 }
 
 pub struct AppError {
@@ -1606,7 +1651,7 @@ async fn export_script(
 }
 
 /// Stores each WAV (and its text, when given) uncompressed under the given names.
-fn write_zip(
+pub(crate) fn write_zip(
     target: &Path,
     names: &[String],
     sources: &[PathBuf],

@@ -163,6 +163,32 @@ CREATE TABLE queue_hold (
 PRAGMA user_version = 6;
 ";
 
+/// Version 7: per-label multiple scripts linked to jobs/takes.
+const MIGRATE_V7: &str = "
+CREATE TABLE scripts (
+    id TEXT PRIMARY KEY,
+    label_id TEXT NOT NULL DEFAULT 'default',
+    title TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    doc TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_scripts_label ON scripts(label_id, updated_at);
+CREATE TABLE script_card_jobs (
+    script_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    signature TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (script_id, card_id)
+);
+INSERT OR IGNORE INTO scripts (id, label_id, title, revision, doc, created_at, updated_at)
+    SELECT 'default-script', 'default', '無題の台本', revision, doc,
+           '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+    FROM script WHERE id = 1;
+PRAGMA user_version = 7;
+";
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Label {
     pub id: String,
@@ -370,6 +396,7 @@ impl Db {
             (4, MIGRATE_V4),
             (5, MIGRATE_V5),
             (6, MIGRATE_V6),
+            (7, MIGRATE_V7),
         ] {
             if version < target {
                 let tx = conn.transaction()?;
@@ -976,7 +1003,7 @@ mod tests {
         let version: i64 =
             db.0.pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     /// A version 3 database as the previous release left it.

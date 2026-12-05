@@ -124,7 +124,12 @@ impl Db {
             [id],
             |row| row.get(0),
         )?;
-        if job_count > 0 {
+        let script_count: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM scripts WHERE label_id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if job_count > 0 || script_count > 0 {
             return Ok(Err(DeleteLabelError::NotEmpty));
         }
         self.conn()

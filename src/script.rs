@@ -20,6 +20,14 @@ pub struct Card {
     pub voice_id: Option<i64>,
     pub speed: f64,
     pub silence: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 impl Default for Card {
@@ -30,6 +38,10 @@ impl Default for Card {
             voice_id: None,
             speed: 1.0,
             silence: 0.0,
+            engine: None,
+            model: None,
+            preset_id: None,
+            caption: None,
         }
     }
 }
@@ -108,15 +120,21 @@ impl Script {
     /// The generation request for one card.
     pub fn request(&self, card: &Card) -> GenerateRequest {
         GenerateRequest {
+            engine: card.engine.clone(),
             text: card.text.clone(),
             voice_id: card.voice_id,
             speed: card.speed,
             silence: card.silence,
             dictionary_enabled: self.dictionary_enabled,
             num_candidates: 1,
-            model: GenerateRequest::default().model,
+            model: card
+                .model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| GenerateRequest::default().model),
             mode: GenerateRequest::default().mode,
-            caption: String::new(),
+            caption: card.caption.clone().unwrap_or_default(),
+            preset_id: card.preset_id.clone(),
             reference_ids: Vec::new(),
             ..self.settings.clone()
         }
