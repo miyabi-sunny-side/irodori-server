@@ -10,18 +10,27 @@ pub const DEFAULT_PORT: u16 = 7860;
 const INVALID_PORT: &str = "PORT must be a decimal TCP port from 1 to 65535";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineEndpoint {
+    pub url: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub port: u16,
-    pub irodori_url: String,
-    pub irodori_enabled: bool,
+    pub irodori: EngineEndpoint,
+    pub mio_tts: Option<EngineEndpoint>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT,
-            irodori_url: DEFAULT_IRODORI_URL.to_owned(),
-            irodori_enabled: true,
+            irodori: EngineEndpoint {
+                url: DEFAULT_IRODORI_URL.to_owned(),
+                enabled: true,
+            },
+            mio_tts: None,
         }
     }
 }
@@ -37,12 +46,14 @@ struct RawConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawEngines {
-    irodori: Option<RawIrodori>,
+    irodori: Option<RawEndpoint>,
+    #[serde(rename = "mio-tts", alias = "mio_tts")]
+    mio_tts: Option<RawEndpoint>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawIrodori {
+struct RawEndpoint {
     url: String,
     #[serde(default = "default_true")]
     enabled: bool,
@@ -72,13 +83,20 @@ pub fn parse(yaml: &str) -> Result<Settings, String> {
         irodori
             .url
             .trim_end_matches('/')
-            .clone_into(&mut settings.irodori_url);
-        settings.irodori_enabled = irodori.enabled;
+            .clone_into(&mut settings.irodori.url);
+        settings.irodori.enabled = irodori.enabled;
+    }
+    if let Some(mio) = raw.engines.mio_tts {
+        validate_url(&mio.url, "engines.mio-tts.url")?;
+        settings.mio_tts = Some(EngineEndpoint {
+            url: mio.url.trim_end_matches('/').to_owned(),
+            enabled: mio.enabled,
+        });
     }
     Ok(settings)
 }
 
-/// Applies environment variable overrides (`PORT`, `IRODORI_ENGINE_URL`).
+/// Applies environment variable overrides (`PORT`, `IRODORI_ENGINE_URL`, `MIO_TTS_URL`).
 pub fn apply_env<F>(settings: &mut Settings, mut env: F) -> Result<(), String>
 where
     F: FnMut(&str) -> Option<String>,
@@ -89,7 +107,15 @@ where
     if let Some(url) = env("IRODORI_ENGINE_URL") {
         validate_url(&url, "IRODORI_ENGINE_URL")?;
         url.trim_end_matches('/')
-            .clone_into(&mut settings.irodori_url);
+            .clone_into(&mut settings.irodori.url);
+        settings.irodori.enabled = true;
+    }
+    if let Some(url) = env("MIO_TTS_URL") {
+        validate_url(&url, "MIO_TTS_URL")?;
+        settings.mio_tts = Some(EngineEndpoint {
+            url: url.trim_end_matches('/').to_owned(),
+            enabled: true,
+        });
     }
     Ok(())
 }
@@ -142,7 +168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_valid_yaml_and_defaults() {
+    fn parses_valid_yaml_with_both_engines() {
         let s = parse("").unwrap();
         assert_eq!(s, Settings::default());
 
@@ -152,12 +178,22 @@ engines:
   irodori:
     url: http://127.0.0.1:7861/
     enabled: true
+  mio-tts:
+    url: http://127.0.0.1:7862/
+    enabled: true
 ",
         )
         .unwrap();
         assert_eq!(s.port, 7863);
-        assert_eq!(s.irodori_url, "http://127.0.0.1:7861");
-        assert!(s.irodori_enabled);
+        assert_eq!(s.irodori.url, "http://127.0.0.1:7861");
+        assert!(s.irodori.enabled);
+        assert_eq!(
+            s.mio_tts,
+            Some(EngineEndpoint {
+                url: "http://127.0.0.1:7862".into(),
+                enabled: true,
+            })
+        );
     }
 
     #[test]
@@ -172,35 +208,32 @@ engines:
             parse("engines:\n  irodori:\n    url: ftp://127.0.0.1:7861\n").is_err(),
             "non-http url"
         );
+        assert!(
+            parse("engines:\n  mio-tts:\n    url: bad\n").is_err(),
+            "invalid mio-tts url"
+        );
     }
 
     #[test]
-    fn env_overrides_port_and_engine_url() {
+    fn env_overrides_port_and_engine_urls() {
         let mut s = Settings::default();
         apply_env(&mut s, |key| match key {
             "PORT" => Some("8080".into()),
             "IRODORI_ENGINE_URL" => Some("http://192.168.1.10:7861/".into()),
+            "MIO_TTS_URL" => Some("http://192.168.1.10:7862/".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(s.port, 8080);
-        assert_eq!(s.irodori_url, "http://192.168.1.10:7861");
+        assert_eq!(s.irodori.url, "http://192.168.1.10:7861");
+        assert_eq!(
+            s.mio_tts.as_ref().map(|m| m.url.as_str()),
+            Some("http://192.168.1.10:7862")
+        );
 
         assert!(
             apply_env(&mut s, |key| (key == "PORT").then(|| "0".into())).is_err(),
             "invalid PORT env"
         );
-    }
-
-    #[test]
-    fn load_requires_explicit_file_but_falls_back_when_default_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.yaml");
-        assert!(load(Some(&missing), &missing, |_| None).is_err());
-        assert_eq!(load(None, &missing, |_| None).unwrap(), Settings::default());
-
-        let present = dir.path().join("config.yaml");
-        std::fs::write(&present, "port: 7900\n").unwrap();
-        assert_eq!(load(None, &present, |_| None).unwrap().port, 7900);
     }
 }

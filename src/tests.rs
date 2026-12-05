@@ -39,6 +39,8 @@ fn open_with(dir: &std::path::Path, engine: crate::engine::Engine) -> AppState {
         data_dir: dir.join("data"),
         legacy_dictionary: dir.join("reading_dictionary.json"),
         engine,
+        irodori_enabled: true,
+        mio_tts_url: None,
     })
     .unwrap()
 }

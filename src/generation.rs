@@ -137,9 +137,13 @@ pub const MAX_REFERENCES: usize = 16;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct GenerateRequest {
+    pub engine: Option<String>,
     pub model: String,
     pub mode: String,
     pub caption: String,
+    pub preset_id: Option<String>,
+    pub source_generation_id: Option<i64>,
+    pub llm: crate::backend::MioLlmParams,
     pub reference_ids: Vec<i64>,
     /// A registered voice; its model, speaking style and reference replace the fields above.
     pub voice_id: Option<i64>,
@@ -181,9 +185,13 @@ pub struct GenerateRequest {
 impl Default for GenerateRequest {
     fn default() -> Self {
         Self {
+            engine: None,
             model: MODELS[0].id.into(),
             mode: "design".into(),
             caption: String::new(),
+            preset_id: None,
+            source_generation_id: None,
+            llm: crate::backend::MioLlmParams::default(),
             reference_ids: Vec::new(),
             voice_id: None,
             text: String::new(),

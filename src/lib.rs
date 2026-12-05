@@ -6,6 +6,7 @@
 )]
 
 pub mod audio;
+pub mod backend;
 pub mod cli;
 pub mod config;
 pub mod db;
@@ -21,21 +22,21 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Multipart, Path as UrlPath, Query, Request, State},
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use tower_http::{services::ServeFile, trace::TraceLayer};
 
 use crate::{
+    backend::{BackendError, BackendRegistry, ENGINE_IRODORI, ENGINE_MIO_TTS, SynthRequest},
     db::{Db, Generation, Rename},
-    engine::{Engine, EngineError},
+    engine::Engine,
     generation::{GenerateRequest, MODELS, MODES, Runtime},
     script::{Job, Script, Status},
 };
@@ -48,11 +49,13 @@ const REFERENCE_EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg", "opus", "m4
 const MAX_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CAPTION_CHARS: usize = 2000;
 
-/// Where the server keeps its files and which inference engine it calls.
+/// Where the server keeps its files and which inference engines it calls.
 pub struct Config {
     pub data_dir: PathBuf,
     pub legacy_dictionary: PathBuf,
     pub engine: Engine,
+    pub irodori_enabled: bool,
+    pub mio_tts_url: Option<String>,
 }
 
 impl Config {
@@ -62,6 +65,8 @@ impl Config {
             data_dir: root.join("data"),
             legacy_dictionary: root.join("config/reading_dictionary.json"),
             engine: Engine::from_env(),
+            irodori_enabled: true,
+            mio_tts_url: std::env::var("MIO_TTS_URL").ok(),
         }
     }
 
@@ -71,6 +76,27 @@ impl Config {
             data_dir: state_dir.to_path_buf(),
             legacy_dictionary,
             engine: Engine::new(engine_url),
+            irodori_enabled: true,
+            mio_tts_url: None,
+        }
+    }
+
+    /// Files under an explicit state directory and full parsed YAML settings.
+    pub fn from_settings(
+        state_dir: &Path,
+        settings: &config::Settings,
+        legacy_dictionary: PathBuf,
+    ) -> Self {
+        Self {
+            data_dir: state_dir.to_path_buf(),
+            legacy_dictionary,
+            engine: Engine::new(&settings.irodori.url),
+            irodori_enabled: settings.irodori.enabled,
+            mio_tts_url: settings
+                .mio_tts
+                .as_ref()
+                .filter(|m| m.enabled)
+                .map(|m| m.url.clone()),
         }
     }
 }
@@ -81,7 +107,8 @@ pub struct AppState(Arc<Inner>);
 struct Inner {
     db: Mutex<Db>,
     data_dir: PathBuf,
-    engine: Engine,
+    engine: Arc<Engine>,
+    backends: BackendRegistry,
     info: tokio::sync::Mutex<Option<(Runtime, Vec<Value>)>>,
     /// The script's generation run lives in memory; each card's audio is recorded as it finishes.
     job: Mutex<Option<ScriptJob>>,
@@ -131,10 +158,16 @@ impl AppState {
             };
             db.put_script(0, &serde_json::to_string(&first)?)?;
         }
+        let engine = Arc::new(config.engine);
+        let backends = BackendRegistry::new(
+            config.irodori_enabled.then(|| Arc::clone(&engine)),
+            config.mio_tts_url.as_deref(),
+        );
         Ok(Self(Arc::new(Inner {
             db: Mutex::new(db),
             data_dir: config.data_dir,
-            engine: config.engine,
+            engine,
+            backends,
             info: tokio::sync::Mutex::new(None),
             job: Mutex::new(None),
         })))
@@ -209,9 +242,25 @@ pub fn app(state: AppState) -> Router {
         .route("/voices/{id}/audio", get(voice_audio))
         .route(
             "/references",
-            post(upload_reference).layer(DefaultBodyLimit::max(MAX_REFERENCE_BYTES + 64 * 1024)),
+            get(list_references)
+                .post(upload_reference)
+                .layer(DefaultBodyLimit::max(MAX_REFERENCE_BYTES + 64 * 1024)),
         )
         .route("/references/{id}/audio", get(reference_audio))
+        .route(
+            "/engines/mio-tts/presets",
+            get(list_miotts_presets)
+                .post(save_miotts_preset)
+                .layer(DefaultBodyLimit::max(MAX_REFERENCE_BYTES + 64 * 1024)),
+        )
+        .route(
+            "/engines/mio-tts/presets/from-audio",
+            post(save_miotts_preset_from_audio),
+        )
+        .route(
+            "/engines/mio-tts/presets/{preset_id}",
+            delete(delete_miotts_preset),
+        )
         .route(
             "/script",
             get(get_script)
@@ -291,12 +340,39 @@ impl IntoResponse for AppError {
 type ApiResult<T> = Result<T, AppError>;
 
 async fn info(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let (runtime, emoji_groups) = state.runtime().await?;
+    let mut engines = Vec::new();
+    for backend in state.0.backends.all() {
+        engines.push(backend.status().await);
+    }
+    let any_available = engines.iter().any(|e| e.available);
+    let runtime_result = if state.0.backends.irodori().is_some() {
+        state.runtime().await.ok()
+    } else {
+        None
+    };
+    if !any_available && runtime_result.is_none() {
+        return Err(AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "推論プロセスを起動できません。サーバーのログを確認してください。",
+        ));
+    }
+    let (runtime, emoji_groups) = runtime_result.unwrap_or_else(|| {
+        (
+            Runtime {
+                devices: Vec::new(),
+                precisions: std::collections::BTreeMap::new(),
+                cuda_capability: None,
+                max_candidates: 32,
+            },
+            Vec::new(),
+        )
+    });
     let modes: Vec<Value> = MODES
         .iter()
         .map(|(id, label)| json!({"id": id, "label": label}))
         .collect();
     Ok(Json(json!({
+        "engines": engines,
         "models": MODELS,
         "modes": modes,
         "devices": runtime.devices,
@@ -349,29 +425,85 @@ async fn speech(State(state): State<AppState>, Json(body): Json<Value>) -> ApiRe
     Ok(response)
 }
 
+fn apply_voice_defaults(
+    voice: db::Voice,
+    data: &Path,
+    request: &mut GenerateRequest,
+    references: &mut Vec<PathBuf>,
+    resolved_engine: &mut Option<String>,
+) -> String {
+    if resolved_engine.is_none() {
+        *resolved_engine = Some(voice.engine.clone());
+    }
+    if voice.engine == ENGINE_IRODORI {
+        request.voiced_by(&voice.model, &voice.caption);
+    } else {
+        if !voice.model.is_empty() {
+            request.model = voice.model;
+        }
+        if !voice.preset_id.is_empty() && request.preset_id.is_none() {
+            request.preset_id = Some(voice.preset_id);
+        }
+        if let Ok(saved_llm) = serde_json::from_value::<backend::MioLlmParams>(voice.engine_params)
+        {
+            request.llm.temperature = request.llm.temperature.or(saved_llm.temperature);
+            request.llm.top_p = request.llm.top_p.or(saved_llm.top_p);
+            request.llm.max_tokens = request.llm.max_tokens.or(saved_llm.max_tokens);
+            request.llm.repetition_penalty = request
+                .llm
+                .repetition_penalty
+                .or(saved_llm.repetition_penalty);
+            request.llm.presence_penalty =
+                request.llm.presence_penalty.or(saved_llm.presence_penalty);
+            request.llm.frequency_penalty = request
+                .llm
+                .frequency_penalty
+                .or(saved_llm.frequency_penalty);
+        }
+    }
+    if !voice.path.is_empty() {
+        references.push(data.join(&voice.path));
+    }
+    voice.name
+}
+
 async fn run_generation(
     state: AppState,
     mut request: GenerateRequest,
 ) -> ApiResult<(Vec<Generation>, String)> {
-    let (runtime, _) = state.runtime().await?;
     let data = state.0.data_dir.clone();
-    let (text_applied, references, character) = {
+    let (engine_id, text_applied, references, character) = {
         let db = state.db();
         let mut references = Vec::new();
         let mut character = None;
+        let mut resolved_engine = request.engine.clone();
+
         if let Some(id) = request.voice_id {
             let voice = db
                 .voice(id)?
                 .ok_or_else(|| AppError::bad("話者が見つかりません。話者を選び直してください。"))?;
-            request.voiced_by(&voice.model, &voice.caption);
-            references.push(data.join(&voice.path));
-            character = Some(voice.name);
-        } else if request.uses_references() {
-            for id in &request.reference_ids {
-                let path = db.reference_path(*id)?.ok_or_else(|| {
-                    AppError::bad("お手本の音声が見つかりません。もう一度追加してください。")
+            character = Some(apply_voice_defaults(
+                voice,
+                &data,
+                &mut request,
+                &mut references,
+                &mut resolved_engine,
+            ));
+        } else {
+            if let Some(src_gen_id) = request.source_generation_id {
+                let src = db.generation(src_gen_id)?.ok_or_else(|| {
+                    AppError::bad("参照元の生成音声が見つかりません。選び直してください。")
                 })?;
-                references.push(data.join(path));
+                references.push(data.join(src.path));
+            }
+            let engine_hint = resolved_engine.as_deref().unwrap_or(ENGINE_IRODORI);
+            if engine_hint != ENGINE_IRODORI || request.uses_references() {
+                for id in &request.reference_ids {
+                    let path = db.reference_path(*id)?.ok_or_else(|| {
+                        AppError::bad("お手本の音声が見つかりません。もう一度追加してください。")
+                    })?;
+                    references.push(data.join(path));
+                }
             }
         }
         let text = if request.dictionary_enabled {
@@ -379,11 +511,18 @@ async fn run_generation(
         } else {
             request.text.clone()
         };
-        (text, references, character)
+        let engine_id = resolved_engine.unwrap_or_else(|| ENGINE_IRODORI.to_owned());
+        (engine_id, text, references, character)
     };
-    request
-        .validate(&runtime, references.len())
-        .map_err(AppError::bad)?;
+
+    if engine_id == ENGINE_IRODORI {
+        let (runtime, _) = state.runtime().await?;
+        request
+            .validate(&runtime, references.len())
+            .map_err(AppError::bad)?;
+    } else {
+        validate_generic_request(&request)?;
+    }
 
     let batch = format!(
         "{}-{}",
@@ -394,6 +533,7 @@ async fn run_generation(
     tokio::fs::create_dir_all(&scratch).await?;
     let result = synthesize(
         &state,
+        &engine_id,
         &request,
         &text_applied,
         &references,
@@ -406,8 +546,32 @@ async fn run_generation(
     result
 }
 
+fn validate_generic_request(request: &GenerateRequest) -> ApiResult<()> {
+    let trimmed = request.text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad("読み上げる文章を入力してください。"));
+    }
+    if trimmed.chars().count() > generation::MAX_TEXT_CHARS {
+        return Err(AppError::bad(format!(
+            "文章は{}文字までです。",
+            generation::MAX_TEXT_CHARS
+        )));
+    }
+    if !request.speed.is_finite() || !(0.5..=2.0).contains(&request.speed) {
+        return Err(AppError::bad("話速は0.5〜2.0の範囲で指定してください。"));
+    }
+    if !request.silence.is_finite() || !(0.0..=10.0).contains(&request.silence) {
+        return Err(AppError::bad(
+            "末尾の無音は0〜10秒の範囲で指定してください。",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn synthesize(
     state: &AppState,
+    engine_id: &str,
     request: &GenerateRequest,
     text_applied: &str,
     references: &[PathBuf],
@@ -415,38 +579,31 @@ async fn synthesize(
     scratch: &Path,
     character: Option<String>,
 ) -> ApiResult<(Vec<Generation>, String)> {
-    let mut sent = Vec::new();
-    for path in references {
-        let format = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default();
-        let data = BASE64.encode(tokio::fs::read(path).await?);
-        sent.push(json!({"format": format, "data": data}));
-    }
-    let reply = state
-        .0
-        .engine
-        .call(
-            "generate",
-            &json!({"params": request.engine_params(text_applied), "references": sent}),
+    let backend = state.0.backends.get(engine_id).ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("エンジン {engine_id} は有効になっていません。"),
         )
+    })?;
+    let synth_req = SynthRequest {
+        text_applied: text_applied.to_owned(),
+        references: references.to_vec(),
+        irodori: request.clone(),
+        preset_id: request.preset_id.clone(),
+        llm: request.llm.clone(),
+    };
+    let reply = backend
+        .synthesize(&synth_req)
         .await
-        .map_err(engine_error)?;
+        .map_err(backend_error)?;
+
     let mut produced = Vec::new();
-    for (index, wav) in reply["wavs"].as_array().into_iter().flatten().enumerate() {
-        let audio = BASE64
-            .decode(wav.as_str().unwrap_or_default())
-            .map_err(AppError::internal)?;
+    for (index, audio) in reply.wavs.into_iter().enumerate() {
         let path = scratch.join(format!("engine_{:02}.wav", index + 1));
         tokio::fs::write(&path, audio).await?;
         produced.push(path);
     }
-    let mut log = format!(
-        "{}\n話速: {}倍",
-        reply["log"].as_str().unwrap_or_default(),
-        request.speed
-    );
+    let mut log = format!("{}\n話速: {}倍", reply.log, request.speed);
     if request.silence > 0.0 {
         use std::fmt::Write as _;
         let _ = write!(log, "\n末尾の無音: {}秒", request.silence);
@@ -484,13 +641,14 @@ async fn synthesize(
             text_applied: text_applied.into(),
             mode: request.mode.clone(),
             caption: request.caption.clone(),
-            reference_ids: if request.uses_references() {
+            reference_ids: if engine_id != ENGINE_IRODORI || request.uses_references() {
                 request.reference_ids.clone()
             } else {
                 Vec::new()
             },
-            model: request.model.clone(),
-            seed: reply["seed"].as_str().map(str::to_owned),
+            engine: engine_id.to_owned(),
+            model: reply.model.clone(),
+            seed: reply.seed.clone(),
             speed: request.speed,
             params: serde_json::to_value(request).unwrap_or(Value::Null),
             log: log.clone(),
@@ -513,37 +671,27 @@ async fn synthesize(
     }
 }
 
-async fn remove_all(paths: &[PathBuf]) {
-    for path in paths {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-}
-
-fn engine_error(error: EngineError) -> AppError {
+fn backend_error(error: BackendError) -> AppError {
     match error {
-        EngineError::Failed {
-            error_type,
-            error,
-            trace,
-        } => AppError {
-            status: StatusCode::BAD_GATEWAY,
-            message: generation::error_message(&error_type, &error).into(),
-            log: Some(trace),
-        },
-        EngineError::Died(detail) => {
-            tracing::error!(detail, "inference engine stopped replying");
-            AppError::new(
-                StatusCode::BAD_GATEWAY,
-                "推論プロセスとの通信が途中で切れました。サーバーのログを確認して、もう一度お試しください。",
-            )
-        }
-        EngineError::Unavailable(detail) => {
-            tracing::error!(detail, "inference engine unavailable");
+        BackendError::BadRequest(msg) => AppError::bad(msg),
+        BackendError::Unavailable(detail) => {
+            tracing::error!(detail, "tts backend unavailable");
             AppError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "推論プロセスを起動できません。サーバーのログを確認してください。",
             )
         }
+        BackendError::Upstream { message, log } => AppError {
+            status: StatusCode::BAD_GATEWAY,
+            message,
+            log,
+        },
+    }
+}
+
+async fn remove_all(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = tokio::fs::remove_file(path).await;
     }
 }
 
@@ -661,9 +809,12 @@ async fn list_voices(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 #[serde(default)]
 struct VoiceInput {
     name: String,
+    engine: Option<String>,
     model: String,
     caption: String,
-    /// Exactly one source: a generation in the history or an uploaded reference.
+    preset_id: String,
+    engine_params: Option<Value>,
+    /// Source audio: a generation in the history or an uploaded reference (optional for preset-only `MioTTS` voices).
     generation_id: Option<i64>,
     reference_id: Option<i64>,
     revision: i64,
@@ -675,7 +826,16 @@ async fn add_voice(
     Json(input): Json<VoiceInput>,
 ) -> ApiResult<Json<db::Voice>> {
     let name = generation::voice_name(&input.name).map_err(AppError::bad)?;
-    if generation::find_model(&input.model).is_none() {
+    let engine = input
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ENGINE_IRODORI);
+    if engine != ENGINE_IRODORI && engine != ENGINE_MIO_TTS {
+        return Err(AppError::bad(format!("未対応のエンジンです: {engine}")));
+    }
+    if engine == ENGINE_IRODORI && generation::find_model(&input.model).is_none() {
         return Err(AppError::bad("使用するモデルを選んでください。"));
     }
     let caption = input.caption.trim().to_owned();
@@ -684,56 +844,79 @@ async fn add_voice(
             "話し方は{MAX_CAPTION_CHARS}文字までです。"
         )));
     }
-    let source = {
-        let db = state.db();
-        match (input.generation_id, input.reference_id) {
-            (Some(id), None) => db.generation(id)?.map(|g| g.path),
-            (None, Some(id)) => db.reference_path(id)?,
-            _ => return Err(AppError::bad("登録する音声を1つ選んでください。")),
-        }
+    let preset_id = input.preset_id.trim().to_owned();
+    let has_source = input.generation_id.is_some() || input.reference_id.is_some();
+    if engine == ENGINE_IRODORI && !has_source {
+        return Err(AppError::bad("登録する音声を1つ選んでください。"));
     }
-    .ok_or_else(|| AppError::bad("登録する音声が見つかりません。選び直してください。"))?;
+    if engine == ENGINE_MIO_TTS && !has_source && preset_id.is_empty() {
+        return Err(AppError::bad(
+            "参照音声またはプリセットを1つ選んでください。",
+        ));
+    }
 
-    let relative = format!("voices/{}.wav", uuid::Uuid::new_v4().simple());
-    let target = state.0.data_dir.join(&relative);
-    let partial = state
-        .0
-        .data_dir
-        .join("tmp")
-        .join(format!("{}.partial.wav", uuid::Uuid::new_v4().simple()));
-    let prepared = async {
-        audio::to_wav(&state.0.data_dir.join(&source), &partial).await?;
-        let seconds = audio::wav_seconds(&tokio::fs::read(&partial).await?);
-        if !seconds.is_some_and(|s| (1.0..=120.0).contains(&s)) {
-            return Ok(Err(AppError::bad(
-                "参照音声は1～120秒の音声にしてください。",
-            )));
+    let relative = if has_source {
+        let source = {
+            let db = state.db();
+            match (input.generation_id, input.reference_id) {
+                (Some(id), None) => db.generation(id)?.map(|g| g.path),
+                (None, Some(id)) => db.reference_path(id)?,
+                _ => return Err(AppError::bad("登録する音声を1つ選んでください。")),
+            }
         }
-        tokio::fs::rename(&partial, &target).await.map(Ok)
-    }
-    .await;
-    let _ = tokio::fs::remove_file(&partial).await;
-    match prepared {
-        Err(error) => {
-            tracing::warn!(%error, source, "voice reference could not be read");
-            return Err(AppError::bad(
-                "音声を読み込めません。形式を確認してください。",
-            ));
+        .ok_or_else(|| AppError::bad("登録する音声が見つかりません。選び直してください。"))?;
+
+        let relative = format!("voices/{}.wav", uuid::Uuid::new_v4().simple());
+        let target = state.0.data_dir.join(&relative);
+        let partial = state
+            .0
+            .data_dir
+            .join("tmp")
+            .join(format!("{}.partial.wav", uuid::Uuid::new_v4().simple()));
+        let prepared = async {
+            audio::to_wav(&state.0.data_dir.join(&source), &partial).await?;
+            let seconds = audio::wav_seconds(&tokio::fs::read(&partial).await?);
+            if !seconds.is_some_and(|s| (1.0..=120.0).contains(&s)) {
+                return Ok(Err(AppError::bad(
+                    "参照音声は1～120秒の音声にしてください。",
+                )));
+            }
+            tokio::fs::rename(&partial, &target).await.map(Ok)
         }
-        Ok(Err(error)) => return Err(error),
-        Ok(Ok(())) => {}
-    }
-    let saved = state.db().add_voice(
+        .await;
+        let _ = tokio::fs::remove_file(&partial).await;
+        match prepared {
+            Err(error) => {
+                tracing::warn!(%error, source, "voice reference could not be read");
+                return Err(AppError::bad(
+                    "音声を読み込めません。形式を確認してください。",
+                ));
+            }
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(())) => {}
+        }
+        relative
+    } else {
+        String::new()
+    };
+
+    let engine_params = input.engine_params.unwrap_or_else(|| json!({}));
+    let saved = state.db().add_voice_with_engine(
         &name,
-        &input.model,
+        engine,
+        input.model.trim(),
         &caption,
+        &preset_id,
+        &engine_params,
         &relative,
         input.generation_id,
     );
     match saved {
         Ok(voice) => Ok(Json(voice)),
         Err(error) => {
-            let _ = tokio::fs::remove_file(&target).await;
+            if !relative.is_empty() {
+                let _ = tokio::fs::remove_file(state.0.data_dir.join(&relative)).await;
+            }
             Err(error.into())
         }
     }
@@ -781,7 +964,130 @@ async fn voice_audio(
         .db()
         .voice(id)?
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "話者が見つかりません。"))?;
+    if voice.path.is_empty() {
+        return Err(AppError::new(
+            StatusCode::NOT_FOUND,
+            "この話者には参照音声ファイルがありません。",
+        ));
+    }
     serve(&state.0.data_dir.join(voice.path), request).await
+}
+
+async fn list_references(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"references": state.db().references()?})))
+}
+
+async fn list_miotts_presets(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let mio = state.0.backends.mio_tts().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MioTTS エンジンは有効になっていません。",
+        )
+    })?;
+    mio.list_presets().await.map(Json).map_err(backend_error)
+}
+
+async fn save_miotts_preset(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
+    let mio = state.0.backends.mio_tts().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MioTTS エンジンは有効になっていません。",
+        )
+    })?;
+    let mut preset_id = String::new();
+    let mut file_name = "reference.wav".to_owned();
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| AppError::bad("アップロード内容を受け取れませんでした。"))?
+    {
+        match field.name() {
+            Some("preset_id") => {
+                preset_id = field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::bad("preset_id を読めませんでした。"))?;
+            }
+            Some("file") => {
+                if let Some(name) = field.file_name() {
+                    name.clone_into(&mut file_name);
+                }
+                file_bytes = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|_| AppError::bad("音声ファイルを読めませんでした。"))?
+                        .to_vec(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let bytes = file_bytes.ok_or_else(|| AppError::bad("音声ファイルを指定してください。"))?;
+    mio.save_preset(preset_id.trim(), &file_name, bytes)
+        .await
+        .map(Json)
+        .map_err(backend_error)
+}
+
+#[derive(Deserialize)]
+struct PresetFromAudioInput {
+    #[serde(rename = "preset_id")]
+    preset: String,
+    generation_id: Option<i64>,
+    reference_id: Option<i64>,
+}
+
+async fn save_miotts_preset_from_audio(
+    State(state): State<AppState>,
+    Json(input): Json<PresetFromAudioInput>,
+) -> ApiResult<Json<Value>> {
+    let mio = state.0.backends.mio_tts().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MioTTS エンジンは有効になっていません。",
+        )
+    })?;
+    let source = {
+        let db = state.db();
+        match (input.generation_id, input.reference_id) {
+            (Some(id), None) => db.generation(id)?.map(|g| g.path),
+            (None, Some(id)) => db.reference_path(id)?,
+            _ => return Err(AppError::bad("登録する音声を1つ選んでください。")),
+        }
+    }
+    .ok_or_else(|| AppError::bad("登録する音声が見つかりません。"))?;
+    let full_path = state.0.data_dir.join(&source);
+    let filename = full_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("reference.wav")
+        .to_owned();
+    let bytes = tokio::fs::read(&full_path).await?;
+    mio.save_preset(input.preset.trim(), &filename, bytes)
+        .await
+        .map(Json)
+        .map_err(backend_error)
+}
+
+async fn delete_miotts_preset(
+    State(state): State<AppState>,
+    UrlPath(preset_id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let mio = state.0.backends.mio_tts().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MioTTS エンジンは有効になっていません。",
+        )
+    })?;
+    mio.delete_preset(&preset_id)
+        .await
+        .map(Json)
+        .map_err(backend_error)
 }
 
 async fn upload_reference(
@@ -1331,16 +1637,50 @@ async fn preview_dictionary(
     Ok(Json(json!({"text": text})))
 }
 
-async fn unload(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    state
-        .0
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnloadInput {
+    engine: Option<String>,
+}
+
+async fn unload(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
+    let input: UnloadInput = if body.is_empty() {
+        UnloadInput::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::bad("unload の指定を読めませんでした。"))?
+    };
+    let mut unloaded = Vec::new();
+    if let Some(target) = input
         .engine
-        .call("unload", &json!({}))
-        .await
-        .map_err(engine_error)?;
-    Ok(Json(
-        json!({"message": "モデルをメモリから解放しました。次回生成時に再読み込みします。"}),
-    ))
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let backend =
+            state.0.backends.get(target).ok_or_else(|| {
+                AppError::bad(format!("エンジン {target} は有効になっていません。"))
+            })?;
+        backend.unload().await.map_err(backend_error)?;
+        unloaded.push(target.to_owned());
+    } else {
+        let mut last_err = None;
+        for backend in state.0.backends.all() {
+            match backend.unload().await {
+                Ok(_) => unloaded.push(backend.id().to_owned()),
+                Err(err) => last_err = Some(err),
+            }
+        }
+        if unloaded.is_empty()
+            && let Some(err) = last_err
+        {
+            return Err(backend_error(err));
+        }
+    }
+    Ok(Json(json!({
+        "message": "モデルをメモリから解放しました。次回生成時に再読み込みします。",
+        "unloaded": unloaded,
+    })))
 }
 
 async fn ui(uri: Uri) -> Response {

@@ -99,6 +99,15 @@ CREATE TABLE script_results (
 PRAGMA user_version = 4;
 ";
 
+/// Version 5: multi-TTS engine support (Irodori-TTS + `MioTTS` + future engines).
+const MIGRATE_V5: &str = "
+ALTER TABLE voices ADD COLUMN engine TEXT NOT NULL DEFAULT 'irodori';
+ALTER TABLE voices ADD COLUMN preset_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE voices ADD COLUMN engine_params TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE generations ADD COLUMN engine TEXT NOT NULL DEFAULT 'irodori';
+PRAGMA user_version = 5;
+";
+
 /// Bulk deletion keeps favourites, generations registered as voices and script audio.
 const DELETABLE: &str = "favorite = 0
     AND NOT EXISTS (SELECT 1 FROM voices v WHERE v.source_generation_id = generations.id AND v.deleted = 0)
@@ -115,6 +124,7 @@ pub struct Generation {
     pub mode: String,
     pub caption: String,
     pub reference_ids: Vec<i64>,
+    pub engine: String,
     pub model: String,
     pub seed: Option<String>,
     pub speed: f64,
@@ -139,11 +149,24 @@ pub struct Voice {
     pub id: i64,
     pub created_at: String,
     pub name: String,
+    pub engine: String,
     pub model: String,
     pub caption: String,
+    pub preset_id: String,
+    pub engine_params: Value,
     pub source_generation_id: Option<i64>,
     /// Raised by renaming; a rename sent with an older revision is a conflict.
     pub revision: i64,
+    pub audio_url: String,
+    #[serde(skip)]
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ReferenceAudio {
+    pub id: i64,
+    pub created_at: String,
+    pub name: String,
     pub audio_url: String,
     #[serde(skip)]
     pub path: String,
@@ -222,7 +245,12 @@ impl Db {
             tx.commit()?;
         }
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        for (target, migration) in [(2, MIGRATE_V2), (3, MIGRATE_V3), (4, MIGRATE_V4)] {
+        for (target, migration) in [
+            (2, MIGRATE_V2),
+            (3, MIGRATE_V3),
+            (4, MIGRATE_V4),
+            (5, MIGRATE_V5),
+        ] {
             if version < target {
                 let tx = conn.transaction()?;
                 tx.execute_batch(migration)?;
@@ -287,15 +315,37 @@ impl Db {
             .optional()
     }
 
+    pub fn references(&self) -> rusqlite::Result<Vec<ReferenceAudio>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id, created_at, name, path FROM references_audio ORDER BY id DESC")?;
+        stmt.query_map([], |row| {
+            let id: i64 = row.get(0)?;
+            Ok(ReferenceAudio {
+                id,
+                created_at: row.get(1)?,
+                name: row.get(2)?,
+                audio_url: format!("/api/references/{id}/audio"),
+                path: row.get(3)?,
+            })
+        })?
+        .collect()
+    }
+
     /// Records one generation's candidates atomically.
     pub fn insert_generations(&mut self, rows: &[Generation]) -> rusqlite::Result<Vec<Generation>> {
         let tx = self.0.transaction()?;
         let mut saved = Vec::with_capacity(rows.len());
         for row in rows {
+            let engine = if row.engine.is_empty() {
+                crate::backend::ENGINE_IRODORI
+            } else {
+                row.engine.as_str()
+            };
             tx.execute(
                 "INSERT INTO generations (batch, candidate, created_at, text, text_applied, mode, caption,
-                 reference_ids, model, seed, speed, params, log, path, character, voice_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 reference_ids, engine, model, seed, speed, params, log, path, character, voice_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     row.batch,
                     row.candidate,
@@ -305,6 +355,7 @@ impl Db {
                     row.mode,
                     row.caption,
                     Value::from(row.reference_ids.clone()).to_string(),
+                    engine,
                     row.model,
                     row.seed,
                     row.speed,
@@ -318,6 +369,7 @@ impl Db {
             let id = tx.last_insert_rowid();
             saved.push(Generation {
                 id,
+                engine: engine.to_owned(),
                 audio_url: audio_url(id),
                 saved: false,
                 favorite: false,
@@ -364,10 +416,44 @@ impl Db {
         path: &str,
         source_generation_id: Option<i64>,
     ) -> rusqlite::Result<Voice> {
+        self.add_voice_with_engine(
+            name,
+            crate::backend::ENGINE_IRODORI,
+            model,
+            caption,
+            "",
+            &serde_json::json!({}),
+            path,
+            source_generation_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_voice_with_engine(
+        &self,
+        name: &str,
+        engine: &str,
+        model: &str,
+        caption: &str,
+        preset_id: &str,
+        engine_params: &Value,
+        path: &str,
+        source_generation_id: Option<i64>,
+    ) -> rusqlite::Result<Voice> {
         self.0.execute(
-            "INSERT INTO voices (created_at, name, model, caption, path, source_generation_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![now(), name, model, caption, path, source_generation_id],
+            "INSERT INTO voices (created_at, name, engine, model, caption, preset_id, engine_params, path, source_generation_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                now(),
+                name,
+                engine,
+                model,
+                caption,
+                preset_id,
+                engine_params.to_string(),
+                path,
+                source_generation_id
+            ],
         )?;
         Ok(self
             .voice(self.0.last_insert_rowid())?
@@ -534,24 +620,33 @@ const SELECT_GENERATION: &str =
     reference_ids, model, seed, speed, params, log, path,
     EXISTS (SELECT 1 FROM voices v WHERE v.source_generation_id = generations.id AND v.deleted = 0),
     character, favorite, voice_id,
-    EXISTS (SELECT 1 FROM script_results s WHERE s.generation_id = generations.id)
+    EXISTS (SELECT 1 FROM script_results s WHERE s.generation_id = generations.id),
+    engine
     FROM generations";
 
-const SELECT_VOICE: &str =
-    "SELECT id, created_at, name, model, caption, source_generation_id, revision, path FROM voices";
+const SELECT_VOICE: &str = "SELECT id, created_at, name, model, caption, source_generation_id, revision, path, engine, preset_id, engine_params FROM voices";
 
 fn voice_row(row: &rusqlite::Row) -> rusqlite::Result<Voice> {
     let id = row.get(0)?;
+    let path: String = row.get(7)?;
+    let params_str: String = row.get(10)?;
     Ok(Voice {
         id,
         created_at: row.get(1)?,
         name: row.get(2)?,
+        engine: row.get(8)?,
         model: row.get(3)?,
         caption: row.get(4)?,
+        preset_id: row.get(9)?,
+        engine_params: serde_json::from_str(&params_str).unwrap_or_else(|_| serde_json::json!({})),
         source_generation_id: row.get(5)?,
         revision: row.get(6)?,
-        audio_url: format!("/api/voices/{id}/audio"),
-        path: row.get(7)?,
+        audio_url: if path.is_empty() {
+            String::new()
+        } else {
+            format!("/api/voices/{id}/audio")
+        },
+        path,
     })
 }
 
@@ -570,6 +665,7 @@ fn generation_row(row: &rusqlite::Row) -> rusqlite::Result<Generation> {
         mode: row.get(6)?,
         caption: row.get(7)?,
         reference_ids: serde_json::from_value(json(8)?).unwrap_or_default(),
+        engine: row.get(20)?,
         model: row.get(9)?,
         seed: row.get(10)?,
         speed: row.get(11)?,
@@ -614,6 +710,7 @@ mod tests {
             mode: "clone".into(),
             caption: String::new(),
             reference_ids: vec![2, 1],
+            engine: "irodori".into(),
             model: "Aratako/Irodori-TTS-v4.1-Small".into(),
             seed: Some("18446744073709551615".into()),
             speed: 1.25,
@@ -750,7 +847,7 @@ mod tests {
         let version: i64 =
             db.0.pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 
     /// A version 3 database as the previous release left it.

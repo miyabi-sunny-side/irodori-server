@@ -69,9 +69,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         |_| "config/reading_dictionary.json".into(),
         |cwd| cwd.join("config/reading_dictionary.json"),
     );
-    let state = voice_desk::AppState::open(voice_desk::Config::from_state(
+    let state = voice_desk::AppState::open(voice_desk::Config::from_settings(
         &state_dir,
-        &settings.irodori_url,
+        &settings,
         legacy_dictionary,
     ))?;
 
