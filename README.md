@@ -162,14 +162,19 @@ v2.0 の通常版と Large 版は別の配布物ですが、話者ごとにモ�
 
 ## 開発
 
-commit の前に、手元で次をすべて通します。GitHub Actions では検査・テストを走らせません。
+commit の前に、手元で `./bin/verify`（または次の個別コマンドすべて）を通します。GitHub Actions では検査・テストを走らせません。
+
+```sh
+./bin/verify
+```
+
+個別実行する場合:
 
 ```sh
 npm --prefix client ci
 npm --prefix client run format:check
 npm --prefix client run check
 npm --prefix client test
-npm --prefix client run test:e2e  # 初回は npx --prefix client playwright install chromium
 npm --prefix client run build
 npm --prefix client run lint:design
 shellcheck -x irodori.sh tests/launcher_test.sh
@@ -180,7 +185,8 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Rust のテストは推論エンジンの代わりに同じ HTTP 契約の `tests/support/stub_engine.py` を使うため、`python3` が要ります。
+Rust のテストは推論エンジンの代わりに同じ HTTP 契約の `tests/support/stub_engine.py`・`tests/support/stub_miotts.py` を使うため、`python3` が要ります。
+実ブラウザ検証（`tests/page.rs`）は `bin/browser` でバージョン固定の `chrome-headless-shell` を `~/.cache/chrome-for-testing` へ初回のみ取得し、1 ブラウザ上の並列 `BrowserContext` で実行します（既存のブラウザへ接続したい場合は `CHROME_CDP_URL=ws://...` を指定できます）。
 話者の音声の変換と台本の書き出しを確かめるテストには `ffmpeg` が要ります。モデルや GPU は要りません。
 
 ## ライセンスとクレジット

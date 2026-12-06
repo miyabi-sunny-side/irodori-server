@@ -25,10 +25,12 @@ uuid = { version = "1.26.1", features = ["v4"] }
 zip = { version = "9.0.3", default-features = false }
 
 [dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
 
-# The page in a real browser: its own runner runs the tests one after another (tests/page.rs).
+# The page in a real browser: its own runner shares one browser across parallel contexts (tests/page.rs).
 [[test]]
 name = "page"
 harness = false
