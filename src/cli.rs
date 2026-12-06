@@ -16,7 +16,8 @@ pub const USAGE: &str = "usage: voice-desk [--config FILE] [--state DIR]
 
 Environment:
   PORT                HTTP port (overrides config.yaml; default 7860)
-  IRODORI_ENGINE_URL  override engines.irodori.url
+  IRODORI_ENGINE_URL  override engines.irodori.url (ComfyUI / comfy-router; default http://127.0.0.1:8187)
+  MIO_TTS_URL         override engines.mio-tts.url
   LOG_LEVEL           off, error, warn, info, debug or trace (default info)";
 
 #[derive(Debug, PartialEq, Eq)]

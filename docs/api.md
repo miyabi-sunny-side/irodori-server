@@ -20,10 +20,11 @@ JSON の API は `/api` 以下にあります。エラーは `4xx`/`5xx` と `{"
 }
 ```
 
-- `models` は標準・Anime・MF・Large (通常・INT8・INT4) で、モデルの性質はサーバーの 1 つの表が持ちます。
+- `models` は標準・Anime・MF・Large（通常・INT8・INT4）で、モデルの性質はサーバーの 1 つの表が持ちます。
   `steps` は計算回数を空欄にしたときの回数、`meanflow` は CFG と Sway を使わないモデル、
   `quantized` は CUDA と bf16 が要るモデル、`min_cuda_capability` は必要な GPU の世代です。
-- `devices`・`precisions`・`cuda_capability`・`emoji_groups` は推論エンジンから取得します。推論エンジンに届かない場合は `503` です。
+- `devices`・`precisions`・`cuda_capability` は接続先 ComfyUI の `/object_info/IrodoriTTSGenerate` と `/system_stats` から取得します。利用可能なエンジンが 1 つも無い場合は `503` です。
+- `emoji_groups` はサーバー組み込みの絵文字パレットをカテゴリ別に返します。
 
 ## 生成
 
@@ -209,25 +210,23 @@ curl -X POST http://<host>:<port>/api/speech -H 'content-type: application/json'
 
 ## モデルの解放
 
-`POST /api/unload` → `{"message": "モデルをメモリから解放しました。次回生成時に再読み込みします。"}`
+`POST /api/unload`（任意の JSON 本体 `{"engine": "irodori" | "mio-tts"}`）→ `{"message": "モデルをメモリから解放しました。次回生成時に再読み込みします。", "unloaded": [...]}`
 
-## 推論エンジン
+`irodori` に対しては ComfyUI の `POST /free`（`{"unload_models": true, "free_memory": true}`）を呼びます。
 
-`irodori_engine.py` が `0.0.0.0:${IRODORI_ENGINE_PORT:-7861}` で受ける、voice-desk 向けの内部 API です。
-サーバーは `IRODORI_ENGINE_URL` (既定 `http://127.0.0.1:7861`) へ送ります。認証はありません (level-1)。
-要求はすべて JSON の `POST` で、エンジンは 1 件ずつ順に処理します。
+## 接続先 ComfyUI API（Irodori-TTS）
 
-| path | 要求 | 成功時の応答 (`200`) |
-| --- | --- | --- |
-| `/info` | `{}` | `{"devices", "precisions", "cuda_capability", "max_candidates", "emojis": [{"emoji", "label", "description"}]}` |
-| `/generate` | `{"params": {...}, "references": [{"format": "wav", "data": "<base64>"}]}` | `{"wavs": ["<base64>", ...], "seed": "42", "log": "<実行記録>"}` |
-| `/unload` | `{}` | `{}` (キャッシュ破棄＋`torch.cuda.empty_cache()` で VRAM を解放) |
-| `/free` | `{}` | `{}` (`/unload` のエイリアス) |
+`engines.irodori.url`（環境変数 `IRODORI_ENGINE_URL`、既定 `http://127.0.0.1:8187`）へ標準 ComfyUI HTTP/WebSocket API で接続します。認証はありません（level-1）。
 
-- 応答には常に `ok` (真偽値) と `engine_log` (その要求の処理中にエンジンが出したログ) が付きます。
-- 失敗時は `500` と `{"ok": false, "error_type": "ValueError", "error": "...", "trace": "<Python の traceback>"}` です。
-  サーバーは `error_type`・`error` を利用者向けの文言に変え、`trace` を生成 API の `502` の `log` に載せます。
-- `params` は upstream `_run_generation` のキーワード引数から `ref_wavs` を除いたものです。
-  エンジンが `references` を一時ファイルに書き、その順で `ref_wavs` に渡します (空なら `null`)。
-  `format` は拡張子で、英小文字と数字の 8 文字までです。
-- `wavs` は生成した候補の WAV の本体で、候補の順に並びます。
+| endpoint | 用途 |
+| --- | --- |
+| `GET /object_info/IrodoriTTSGenerate` | `IrodoriTTSGenerate` ノードの存在・機器・精度の選択肢を確認 |
+| `GET /system_stats` | CUDA GPU の有無と世代を確認 |
+| `POST /upload/image` | 参照音声を `type=input`・`subfolder=irodori_references`・`overwrite=true` でアップロード |
+| `POST /prompt` | 正規形 UUID v4 の `prompt_id`・`client_id` とワークフロー JSON（`IrodoriTTSLoadReferenceAudios` / `IrodoriTTSGenerate` / `IrodoriTTSSaveAudio`）を投入 |
+| `GET /ws?clientId=<uuid>` | 利用可能な場合に完了・エラー・中断イベントを購読（非対応時は `/history/{id}` ポーリングへ自動切替） |
+| `GET /history/{prompt_id}` | 完了時の `outputs[save_i].audio[0]` または `execution_error` を取得 |
+| `GET /queue` | 実行中・待機中の確認およびキャンセル時の `{"delete": [prompt_id]}` |
+| `GET /view` | `IrodoriTTSSaveAudio` が保存した WAV を取得 |
+| `POST /interrupt` | キャンセル時に `{"prompt_id": ...}` で実行中プロンプトを中断 |
+| `POST /free` | `POST /api/unload` 時に `{"unload_models": true, "free_memory": true}` でモデルと VRAM を解放 |

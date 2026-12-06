@@ -8,11 +8,13 @@
 mod browser;
 #[path = "support/cdp.rs"]
 mod cdp;
+#[path = "support/mock_comfyui.rs"]
+mod mock_comfyui;
+#[path = "support/mock_miotts.rs"]
+mod mock_miotts;
 
 use std::{
     future::Future,
-    io::BufRead,
-    path::Path,
     pin::Pin,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -20,6 +22,8 @@ use std::{
 };
 
 use browser::{Browser, Page, free_port};
+use mock_comfyui::MockComfyUi;
+use mock_miotts::MockMioTts;
 use tokio::sync::Semaphore;
 
 /// Maximum number of concurrent `BrowserContext`s sharing the single browser process.
@@ -56,24 +60,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn spawn_py_stub(rel: &str) -> (ChildGuard, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut child = Command::new("python3")
-        .arg(root.join(rel))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3 runs stub");
-    let mut port = String::new();
-    std::io::BufReader::new(child.stdout.take().expect("stub stdout"))
-        .read_line(&mut port)
-        .expect("read stub listening port");
-    (
-        ChildGuard(child),
-        format!("http://127.0.0.1:{}", port.trim()),
-    )
 }
 
 async fn start_server(irodori_url: &str, mio_url: &str) -> (ChildGuard, tempfile::TempDir, String) {
@@ -247,9 +233,9 @@ async fn main() -> std::process::ExitCode {
     }
 
     let began = Instant::now();
-    let (_irodori, irodori_url) = spawn_py_stub("tests/support/stub_engine.py");
-    let (_mio, mio_url) = spawn_py_stub("tests/support/stub_miotts.py");
-    let (_server, _dir, base) = start_server(&irodori_url, &mio_url).await;
+    let irodori = MockComfyUi::start().await;
+    let mio = MockMioTts::start().await;
+    let (_server, _dir, base) = start_server(irodori.url(), mio.url()).await;
     let base = Arc::new(base);
     let browser = Arc::new(Browser::start().await);
     let limit = Arc::new(Semaphore::new(CONCURRENCY));

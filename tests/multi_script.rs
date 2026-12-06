@@ -1,14 +1,19 @@
 //! Integration tests for per-label multiple scripts, card-level multi-takes, adopt, and export.
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/mock_comfyui.rs"]
+mod mock_comfyui;
+#[path = "support/mock_miotts.rs"]
+mod mock_miotts;
+
 use std::{
-    io::BufRead,
     net::TcpListener,
-    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
+use mock_comfyui::MockComfyUi;
+use mock_miotts::MockMioTts;
 use serde_json::{Value, json};
 
 struct ChildGuard(Child);
@@ -18,24 +23,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn spawn_py_stub(rel_path: &str) -> (ChildGuard, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut child = Command::new("python3")
-        .arg(root.join(rel_path))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3 runs stub");
-    let mut port = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut port)
-        .unwrap();
-    (
-        ChildGuard(child),
-        format!("http://127.0.0.1:{}", port.trim()),
-    )
 }
 
 fn free_port() -> u16 {
@@ -108,9 +95,9 @@ async fn wait_script_cards_done(http: &reqwest::Client, base: &str, script_id: &
 
 #[tokio::test]
 async fn per_label_multi_script_takes_adopt_and_export() {
-    let (_irodori, irodori_url) = spawn_py_stub("tests/support/stub_engine.py");
-    let (_mio, mio_url) = spawn_py_stub("tests/support/stub_miotts.py");
-    let (_server, _dir, base) = start_desk(&irodori_url, &mio_url).await;
+    let irodori = MockComfyUi::start().await;
+    let mio = MockMioTts::start().await;
+    let (_server, _dir, base) = start_desk(irodori.url(), mio.url()).await;
     let http = reqwest::Client::new();
 
     // 1. Create a label and two scripts inside it.

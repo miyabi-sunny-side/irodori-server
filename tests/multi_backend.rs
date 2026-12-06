@@ -1,14 +1,19 @@
-//! Integration tests for multi-backend TTS (`irodori` + `mio-tts`) using local HTTP stubs.
+//! Integration tests for multi-backend TTS (`irodori` + `mio-tts`) using pure Rust mock servers.
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/mock_comfyui.rs"]
+mod mock_comfyui;
+#[path = "support/mock_miotts.rs"]
+mod mock_miotts;
+
 use std::{
-    io::BufRead,
     net::TcpListener,
-    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
+use mock_comfyui::MockComfyUi;
+use mock_miotts::MockMioTts;
 use serde_json::{Value, json};
 
 struct ChildGuard(Child);
@@ -18,24 +23,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn spawn_py_stub(rel_path: &str) -> (ChildGuard, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut child = Command::new("python3")
-        .arg(root.join(rel_path))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3 runs stub");
-    let mut port = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut port)
-        .unwrap();
-    (
-        ChildGuard(child),
-        format!("http://127.0.0.1:{}", port.trim()),
-    )
 }
 
 fn free_port() -> u16 {
@@ -114,9 +101,9 @@ async fn assert_info_reports_both_engines(http: &reqwest::Client, base: &str) {
 
 #[tokio::test]
 async fn multi_backend_irodori_and_miotts_end_to_end() {
-    let (_irodori, irodori_url) = spawn_py_stub("tests/support/stub_engine.py");
-    let (_mio, mio_url) = spawn_py_stub("tests/support/stub_miotts.py");
-    let (_server, _dir, base) = start_desk(&irodori_url, &mio_url).await;
+    let irodori = MockComfyUi::start().await;
+    let mio = MockMioTts::start().await;
+    let (_server, _dir, base) = start_desk(irodori.url(), mio.url()).await;
     let http = reqwest::Client::new();
 
     // 1. /api/info returns both engines, models, capabilities, and MioTTS presets.

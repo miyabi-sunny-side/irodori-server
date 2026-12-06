@@ -1,12 +1,14 @@
-//! Generation requests: validation, the engine's `_run_generation` arguments, and messages.
+//! Generation requests: validation, `ComfyUI` workflow construction, emoji palette, and messages.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-/// What the server, the screen and the engine need to know about a model; nothing else repeats it.
+/// What the server, the screen and the backend need to know about a model; nothing else repeats it.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Model {
     pub id: &'static str,
+    #[serde(skip)]
+    pub comfy_name: &'static str,
     pub label: &'static str,
     /// Steps used when the request leaves `num_steps` blank.
     pub steps: u32,
@@ -18,9 +20,15 @@ pub struct Model {
     pub min_cuda_capability: Option<(u32, u32)>,
 }
 
-const fn model(id: &'static str, label: &'static str, steps: u32) -> Model {
+const fn model(
+    id: &'static str,
+    comfy_name: &'static str,
+    label: &'static str,
+    steps: u32,
+) -> Model {
     Model {
         id,
+        comfy_name,
         label,
         steps,
         meanflow: false,
@@ -30,17 +38,38 @@ const fn model(id: &'static str, label: &'static str, steps: u32) -> Model {
 }
 
 pub const MODELS: &[Model] = &[
-    model("Aratako/Irodori-TTS-v4.1-Small", "標準", 40),
-    model("phasefield-audio/Irodori-TTS-v4.1-Anime", "Anime", 40),
+    model(
+        "Aratako/Irodori-TTS-v4.1-Small",
+        "Irodori-TTS-v4.1-Small",
+        "標準",
+        40,
+    ),
+    model(
+        "phasefield-audio/Irodori-TTS-v4.1-Anime",
+        "Irodori-TTS-v4.1-Anime",
+        "Anime",
+        40,
+    ),
     Model {
         meanflow: true,
-        ..model("Aratako/Irodori-TTS-v4.1-Small-MF", "MF（高速）", 4)
+        ..model(
+            "Aratako/Irodori-TTS-v4.1-Small-MF",
+            "Irodori-TTS-v4.1-Small-MF",
+            "MF（高速）",
+            4,
+        )
     },
-    model("Aratako/Irodori-TTS-v4-Large", "Large（通常版）", 40),
+    model(
+        "Aratako/Irodori-TTS-v4-Large",
+        "Irodori-TTS-v4-Large",
+        "Large（通常版）",
+        40,
+    ),
     Model {
         quantized: true,
         ..model(
             "Aratako/Irodori-TTS-v4-Large-Quantized/int8-weight-only",
+            "Irodori-TTS-v4-Large-Quantized/int8-weight-only",
             "Large（省メモリ・INT8）",
             40,
         )
@@ -50,6 +79,7 @@ pub const MODELS: &[Model] = &[
         min_cuda_capability: Some((8, 0)),
         ..model(
             "Aratako/Irodori-TTS-v4-Large-Quantized/int4-weight-only",
+            "Irodori-TTS-v4-Large-Quantized/int4-weight-only",
             "Large（省メモリ・INT4）",
             40,
         )
@@ -57,7 +87,17 @@ pub const MODELS: &[Model] = &[
 ];
 
 pub fn find_model(id: &str) -> Option<&'static Model> {
-    MODELS.iter().find(|m| m.id == id)
+    MODELS.iter().find(|m| m.id == id || m.comfy_name == id)
+}
+
+/// Maps a `voice-desk` model identifier to ComfyUI-IrodoriTTS `model_name`.
+pub fn comfy_model_name(id: &str) -> &str {
+    if let Some(m) = find_model(id) {
+        return m.comfy_name;
+    }
+    id.strip_prefix("Aratako/")
+        .or_else(|| id.strip_prefix("phasefield-audio/"))
+        .unwrap_or(id)
 }
 pub const MODES: &[(&str, &str)] = &[
     ("design", "言葉で声を作る（ボイスデザイン）"),
@@ -129,6 +169,242 @@ const EMOJI_CATEGORIES: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+/// Built-in Irodori-TTS emoji palette item (matches upstream `EMOJI_PALETTE_ITEMS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmojiItem {
+    pub emoji: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const EMOJI_PALETTE: &[EmojiItem] = &[
+    EmojiItem {
+        emoji: "👂",
+        label: "囁き",
+        description: "耳元の音",
+    },
+    EmojiItem {
+        emoji: "😮‍💨",
+        label: "吐息",
+        description: "溜息、寝息",
+    },
+    EmojiItem {
+        emoji: "⏸️",
+        label: "間",
+        description: "沈黙",
+    },
+    EmojiItem {
+        emoji: "🤭",
+        label: "笑い",
+        description: "くすくす、含み笑い",
+    },
+    EmojiItem {
+        emoji: "🥵",
+        label: "喘ぎ",
+        description: "うめき声、唸り声",
+    },
+    EmojiItem {
+        emoji: "📢",
+        label: "エコー",
+        description: "リバーブ",
+    },
+    EmojiItem {
+        emoji: "😏",
+        label: "からかう",
+        description: "甘えるように",
+    },
+    EmojiItem {
+        emoji: "🥺",
+        label: "震え声",
+        description: "自信なさげに",
+    },
+    EmojiItem {
+        emoji: "🌬️",
+        label: "息切れ",
+        description: "荒い息遣い、呼吸音",
+    },
+    EmojiItem {
+        emoji: "😮",
+        label: "息をのむ",
+        description: "Gasp",
+    },
+    EmojiItem {
+        emoji: "👅",
+        label: "舐める音",
+        description: "咀嚼音、水音",
+    },
+    EmojiItem {
+        emoji: "💋",
+        label: "リップノイズ",
+        description: "Lip smack",
+    },
+    EmojiItem {
+        emoji: "🫶",
+        label: "優しく",
+        description: "Tenderly",
+    },
+    EmojiItem {
+        emoji: "😭",
+        label: "泣き声",
+        description: "嗚咽、悲しみ",
+    },
+    EmojiItem {
+        emoji: "😱",
+        label: "悲鳴",
+        description: "叫び、絶叫",
+    },
+    EmojiItem {
+        emoji: "😪",
+        label: "眠そう",
+        description: "気だるげに",
+    },
+    EmojiItem {
+        emoji: "😴",
+        label: "寝言",
+        description: "いびき",
+    },
+    EmojiItem {
+        emoji: "⏩",
+        label: "早口",
+        description: "一気に、急いで",
+    },
+    EmojiItem {
+        emoji: "📞",
+        label: "電話越し",
+        description: "スピーカー越し",
+    },
+    EmojiItem {
+        emoji: "🐢",
+        label: "ゆっくり",
+        description: "Slowly",
+    },
+    EmojiItem {
+        emoji: "🥤",
+        label: "飲み込む",
+        description: "唾を飲む音",
+    },
+    EmojiItem {
+        emoji: "🤧",
+        label: "咳・鼻",
+        description: "咳き込み、鼻すすり",
+    },
+    EmojiItem {
+        emoji: "😒",
+        label: "舌打ち",
+        description: "Tutting",
+    },
+    EmojiItem {
+        emoji: "😰",
+        label: "慌てる",
+        description: "動揺、緊張、どもり",
+    },
+    EmojiItem {
+        emoji: "😆",
+        label: "喜び",
+        description: "嬉しそうに",
+    },
+    EmojiItem {
+        emoji: "💥",
+        label: "勢いよく",
+        description: "力強い勢い",
+    },
+    EmojiItem {
+        emoji: "😠",
+        label: "怒り",
+        description: "不満げ、拗ねる",
+    },
+    EmojiItem {
+        emoji: "😲",
+        label: "驚き",
+        description: "感嘆",
+    },
+    EmojiItem {
+        emoji: "🥱",
+        label: "あくび",
+        description: "Yawn",
+    },
+    EmojiItem {
+        emoji: "😖",
+        label: "苦しげ",
+        description: "Agonizingly",
+    },
+    EmojiItem {
+        emoji: "😟",
+        label: "心配",
+        description: "不安そうに",
+    },
+    EmojiItem {
+        emoji: "🫣",
+        label: "照れ",
+        description: "恥ずかしそうに",
+    },
+    EmojiItem {
+        emoji: "🙄",
+        label: "呆れ",
+        description: "Exasperatedly",
+    },
+    EmojiItem {
+        emoji: "😊",
+        label: "楽しげ",
+        description: "嬉しそうに",
+    },
+    EmojiItem {
+        emoji: "😎",
+        label: "得意げ",
+        description: "自信ありげに",
+    },
+    EmojiItem {
+        emoji: "👌",
+        label: "相槌",
+        description: "頷く音",
+    },
+    EmojiItem {
+        emoji: "🙏",
+        label: "懇願",
+        description: "お願いするように",
+    },
+    EmojiItem {
+        emoji: "🥴",
+        label: "酔う",
+        description: "Drunkenly",
+    },
+    EmojiItem {
+        emoji: "🎵",
+        label: "鼻歌",
+        description: "Humming",
+    },
+    EmojiItem {
+        emoji: "🤐",
+        label: "口を塞ぐ",
+        description: "Muffled",
+    },
+    EmojiItem {
+        emoji: "😌",
+        label: "安堵",
+        description: "満足げに",
+    },
+    EmojiItem {
+        emoji: "🤔",
+        label: "疑問",
+        description: "Questioning",
+    },
+    EmojiItem {
+        emoji: "💪",
+        label: "力強く",
+        description: "力を込めて",
+    },
+    EmojiItem {
+        emoji: "👃",
+        label: "嗅ぐ音",
+        description: "匂いを嗅ぐ音",
+    },
+    EmojiItem {
+        emoji: "📖",
+        label: "朗読",
+        description: "ナレーション",
+    },
+];
+
 pub const MAX_TEXT_CHARS: usize = 10_000;
 const MAX_RAW_CHARS: usize = 500;
 pub const MAX_REFERENCES: usize = 16;
@@ -242,10 +518,6 @@ pub struct Runtime {
 impl GenerateRequest {
     pub fn uses_references(&self) -> bool {
         matches!(self.mode.as_str(), "clone" | "both")
-    }
-
-    fn uses_caption(&self) -> bool {
-        matches!(self.mode.as_str(), "design" | "both")
     }
 
     /// Takes the model, speaking style and reference from a registered voice.
@@ -382,44 +654,194 @@ impl GenerateRequest {
         Ok(())
     }
 
-    /// Keyword arguments for upstream `_run_generation`, except `ref_wavs`, which the engine
-    /// fills with its copies of the references sent beside them.
-    pub fn engine_params(&self, text_applied: &str) -> Value {
+    /// Maps `voice-desk` mode + caption + reference presence to the `ComfyUI` `IrodoriTTSGenerate` mode.
+    pub fn resolve_comfy_mode(&self, has_references: bool) -> Result<&'static str, String> {
+        let has_caption = !self.caption.trim().is_empty();
+        match self.mode.as_str() {
+            "auto" => Ok("text"),
+            "design" => Ok(if has_caption { "text_caption" } else { "text" }),
+            "clone" => {
+                if has_references {
+                    Ok("text_reference")
+                } else {
+                    Err(
+                        "お手本の音声がありません。声の設定に音声ファイルを追加してください。"
+                            .into(),
+                    )
+                }
+            }
+            "both" => {
+                if !has_references {
+                    Err(
+                        "お手本の音声がありません。声の設定に音声ファイルを追加してください。"
+                            .into(),
+                    )
+                } else if has_caption {
+                    Ok("text_caption_reference")
+                } else {
+                    Ok("text_reference")
+                }
+            }
+            _ => Err("モデルと声の作り方を一覧から選んでください。".into()),
+        }
+    }
+
+    /// Builds a `ComfyUI` prompt workflow graph for `IrodoriTTSGenerate` + `IrodoriTTSSaveAudio`
+    /// (plus `IrodoriTTSLoadReferenceAudios` when references are required).
+    ///
+    /// Returns `(prompt_graph, save_node_ids)` where `save_node_ids` is ordered by candidate index.
+    pub fn build_comfy_workflow(
+        &self,
+        text_applied: &str,
+        uploaded_references: &[String],
+        base_seed: u64,
+        output_prefix: &str,
+    ) -> Result<(Value, Vec<String>), String> {
+        let comfy_mode = self.resolve_comfy_mode(!uploaded_references.is_empty())?;
+        let use_reference = matches!(comfy_mode, "text_reference" | "text_caption_reference");
+        let seconds = parse_seconds(&self.seconds)?;
+        let count = self.num_candidates.clamp(1, 32);
+
+        let mut graph = Map::new();
+        if use_reference {
+            graph.insert(
+                "ref_load".to_owned(),
+                json!({
+                    "class_type": "IrodoriTTSLoadReferenceAudios",
+                    // ComfyUI reserves bare JSON arrays in node inputs for `[node_id, slot]` links;
+                    // MultiCombo list widget values must be wrapped in `{"__value__": [...]}`.
+                    "inputs": { "files": { "__value__": uploaded_references } },
+                }),
+            );
+        }
+
+        let mut save_ids = Vec::with_capacity(usize::try_from(count).unwrap_or(1));
+        for index in 0..count {
+            let gen_id = format!("gen_{index}");
+            let save_id = format!("save_{index}");
+            let seed = base_seed.wrapping_add(u64::from(index));
+            graph.insert(
+                gen_id.clone(),
+                self.build_generate_node(comfy_mode, text_applied, seed, seconds, use_reference),
+            );
+            graph.insert(
+                save_id.clone(),
+                json!({
+                    "class_type": "IrodoriTTSSaveAudio",
+                    "inputs": {
+                        "audio": [gen_id, 0],
+                        "filename_prefix": format!("{output_prefix}_{:02}", index + 1),
+                        "directory": "voice-desk",
+                        "format": "wav",
+                        "bitrate": "192",
+                        "bit_depth": "16",
+                    },
+                }),
+            );
+            save_ids.push(save_id);
+        }
+        Ok((Value::Object(graph), save_ids))
+    }
+
+    fn build_generate_node(
+        &self,
+        comfy_mode: &str,
+        text_applied: &str,
+        seed: u64,
+        seconds: f64,
+        use_reference: bool,
+    ) -> Value {
+        let use_caption = matches!(comfy_mode, "text_caption" | "text_caption_reference");
         let steps = self
             .num_steps
-            .or_else(|| find_model(&self.model).map(|m| m.steps));
+            .or_else(|| find_model(&self.model).map(|m| m.steps))
+            .unwrap_or(40);
+        let device = if self.model_device.trim().is_empty() {
+            "auto"
+        } else {
+            self.model_device.trim()
+        };
+        let precision = if device == "cpu" {
+            "fp32"
+        } else if self.model_precision.trim().is_empty() {
+            "bf16"
+        } else {
+            self.model_precision.trim()
+        };
+        let codec_device = if self.codec_device.trim().is_empty() {
+            "cpu"
+        } else {
+            self.codec_device.trim()
+        };
+        let lora_adapter = if self.lora_adapter_raw.trim().is_empty() {
+            "none"
+        } else {
+            self.lora_adapter_raw.trim()
+        };
+
+        let mut inputs = Map::new();
+        inputs.insert("mode".to_owned(), json!(comfy_mode));
+        inputs.insert("text".to_owned(), json!(text_applied));
+        inputs.insert("seed".to_owned(), json!(seed));
+        inputs.insert("steps".to_owned(), json!(steps));
+        inputs.insert("cfg_text".to_owned(), json!(self.cfg_scale_text));
+        inputs.insert("cfg_reference".to_owned(), json!(self.cfg_scale_speaker));
+        inputs.insert("cfg_caption".to_owned(), json!(self.cfg_scale_caption));
+        inputs.insert("seconds".to_owned(), json!(seconds));
+        inputs.insert("duration_scale".to_owned(), json!(self.duration_scale));
+        inputs.insert("device".to_owned(), json!(device));
+        inputs.insert("precision".to_owned(), json!(precision));
+        inputs.insert("codec_device".to_owned(), json!(codec_device));
+        inputs.insert("allow_download".to_owned(), json!(true));
+        inputs.insert(
+            "caption".to_owned(),
+            json!(if use_caption {
+                self.caption.as_str()
+            } else {
+                ""
+            }),
+        );
+        if use_reference {
+            inputs.insert("reference_audio".to_owned(), json!(["ref_load", 0]));
+        }
+        inputs.insert("unload_after_generate".to_owned(), json!(false));
+        inputs.insert(
+            "model_name".to_owned(),
+            json!(comfy_model_name(&self.model)),
+        );
+        inputs.insert("dynamic_vram".to_owned(), json!(true));
+        inputs.insert("lora_adapter".to_owned(), json!(lora_adapter));
         json!({
-            "checkpoint": self.model,
-            "model_device": self.model_device,
-            "model_precision": self.model_precision,
-            "codec_device": self.codec_device,
-            "codec_precision": self.codec_precision,
-            "text": text_applied,
-            "caption": if self.uses_caption() { self.caption.as_str() } else { "" },
-            "num_steps": steps,
-            "num_candidates": self.num_candidates,
-            "seed_raw": self.seed,
-            "seconds_raw": self.seconds,
-            "duration_scale": self.duration_scale,
-            "t_schedule_mode": self.t_schedule_mode,
-            "sway_coeff": self.sway_coeff,
-            "cfg_guidance_mode": self.cfg_guidance_mode,
-            "cfg_scale_text": self.cfg_scale_text,
-            "cfg_scale_caption": self.cfg_scale_caption,
-            "cfg_scale_speaker": self.cfg_scale_speaker,
-            "cfg_scale_raw": self.cfg_scale_raw,
-            "cfg_min_t": self.cfg_min_t,
-            "cfg_max_t": self.cfg_max_t,
-            "context_kv_cache": self.context_kv_cache,
-            "speaker_kv_scale_raw": self.speaker_kv_scale_raw,
-            "max_text_len_raw": self.max_text_len_raw,
-            "max_caption_len_raw": self.max_caption_len_raw,
-            "truncation_factor_raw": self.truncation_factor_raw,
-            "rescale_k_raw": self.rescale_k_raw,
-            "rescale_sigma_raw": self.rescale_sigma_raw,
-            "lora_adapter_raw": self.lora_adapter_raw,
+            "class_type": "IrodoriTTSGenerate",
+            "inputs": Value::Object(inputs),
         })
     }
+}
+
+/// Parses an optional seed string; blank uses `fallback`.
+pub fn parse_seed(raw: &str, fallback: u64) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(fallback);
+    }
+    trimmed
+        .parse::<u64>()
+        .map_err(|_| "シード値は0以上の整数で指定してください。".to_owned())
+}
+
+/// Parses an optional fixed duration in seconds; blank means automatic (`0.0`).
+pub fn parse_seconds(raw: &str) -> Result<f64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0.0);
+    }
+    let parsed = trimmed
+        .parse::<f64>()
+        .map_err(|_| "秒数は0～30の数値で指定してください。".to_owned())?;
+    if !parsed.is_finite() || !(0.0..=30.0).contains(&parsed) {
+        return Err("秒数は0～30の数値で指定してください。".to_owned());
+    }
+    Ok(parsed)
 }
 
 /// The model precision to run with. Quantized checkpoints need CUDA with bf16, and some a
@@ -490,7 +912,22 @@ pub fn error_message(error_type: &str, error: &str) -> &'static str {
     }
 }
 
-/// Groups upstream palette items into the Gradio version's tabs; unknown labels go last.
+/// Returns the built-in grouped emoji palette in pure Rust so the UI never breaks on startup.
+pub fn default_emoji_groups() -> Vec<Value> {
+    let items: Vec<Value> = EMOJI_PALETTE
+        .iter()
+        .map(|item| {
+            json!({
+                "emoji": item.emoji,
+                "label": item.label,
+                "description": item.description,
+            })
+        })
+        .collect();
+    emoji_groups(&items)
+}
+
+/// Groups palette items into the studio's tabs; unknown labels go last.
 pub fn emoji_groups(items: &[Value]) -> Vec<Value> {
     let label = |item: &Value| item["label"].as_str().unwrap_or_default().to_owned();
     let mut used = std::collections::HashSet::new();
@@ -605,53 +1042,166 @@ mod tests {
     }
 
     #[test]
-    fn engine_params_match_the_upstream_signature_without_ref_wavs() {
-        let params = request().engine_params("こんにちは。");
-        let mut keys: Vec<_> = params.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        let mut expected = vec![
-            "checkpoint",
-            "model_device",
-            "model_precision",
-            "codec_device",
-            "codec_precision",
-            "text",
-            "caption",
-            "num_steps",
-            "num_candidates",
-            "seed_raw",
-            "seconds_raw",
-            "duration_scale",
-            "t_schedule_mode",
-            "sway_coeff",
-            "cfg_guidance_mode",
-            "cfg_scale_text",
-            "cfg_scale_caption",
-            "cfg_scale_speaker",
-            "cfg_scale_raw",
-            "cfg_min_t",
-            "cfg_max_t",
-            "context_kv_cache",
-            "speaker_kv_scale_raw",
-            "max_text_len_raw",
-            "max_caption_len_raw",
-            "truncation_factor_raw",
-            "rescale_k_raw",
-            "rescale_sigma_raw",
-            "lora_adapter_raw",
-        ];
-        expected.sort_unstable();
-        assert_eq!(keys, expected);
+    fn comfy_workflow_maps_modes_models_candidates_and_references() {
+        let mut req = request();
+        req.caption = "低い声".into();
+        req.num_candidates = 2;
+        req.duration_scale = 1.1;
+        req.cfg_scale_text = 3.5;
+        req.cfg_scale_caption = 4.5;
+        req.cfg_scale_speaker = 5.5;
+        req.model_device = "cuda".into();
+        req.model_precision = "bf16".into();
+        req.codec_device = "cpu".into();
+
+        // design with caption -> text_caption, 2 candidates with incrementing seeds
+        let (graph, save_ids) = req
+            .build_comfy_workflow("いろどり", &[], 42, "vd_test")
+            .unwrap();
+        assert_eq!(save_ids, ["save_0", "save_1"]);
+        assert!(
+            graph.get("ref_load").is_none(),
+            "design mode omits ref_load"
+        );
+        assert_eq!(graph["gen_0"]["class_type"], "IrodoriTTSGenerate");
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text_caption");
+        assert_eq!(graph["gen_0"]["inputs"]["text"], "いろどり");
+        assert_eq!(graph["gen_0"]["inputs"]["caption"], "低い声");
+        assert_eq!(graph["gen_0"]["inputs"]["seed"], 42);
+        assert_eq!(graph["gen_1"]["inputs"]["seed"], 43);
+        assert_eq!(graph["gen_0"]["inputs"]["steps"], 40);
+        assert_eq!(
+            graph["gen_0"]["inputs"]["model_name"],
+            "Irodori-TTS-v4.1-Small"
+        );
+        assert_eq!(graph["save_0"]["class_type"], "IrodoriTTSSaveAudio");
+        assert_eq!(graph["save_0"]["inputs"]["audio"], json!(["gen_0", 0]));
+        assert_eq!(graph["save_0"]["inputs"]["format"], "wav");
+        assert_eq!(graph["save_1"]["inputs"]["filename_prefix"], "vd_test_02");
+
+        // design with empty caption falls back to "text" so ComfyUI does not reject blank caption
+        req.caption.clear();
+        req.num_candidates = 1;
+        let (graph, _) = req
+            .build_comfy_workflow("いろどり", &[], 7, "vd_test")
+            .unwrap();
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text");
+        assert_eq!(graph["gen_0"]["inputs"]["caption"], "");
+
+        // clone with multiple references uses IrodoriTTSLoadReferenceAudios in order
+        req.mode = "clone".into();
+        req.caption = "無視される".into();
+        let refs = vec!["ref_b.m4a".to_owned(), "ref_a.wav".to_owned()];
+        let (graph, _) = req
+            .build_comfy_workflow("似せます", &refs, 99, "vd_ref")
+            .unwrap();
+        assert_eq!(
+            graph["ref_load"]["class_type"],
+            "IrodoriTTSLoadReferenceAudios"
+        );
+        assert_eq!(
+            graph["ref_load"]["inputs"]["files"],
+            json!({"__value__": ["ref_b.m4a", "ref_a.wav"]})
+        );
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text_reference");
+        assert_eq!(graph["gen_0"]["inputs"]["caption"], "");
+        assert_eq!(
+            graph["gen_0"]["inputs"]["reference_audio"],
+            json!(["ref_load", 0])
+        );
+
+        // both with caption -> text_caption_reference
+        req.mode = "both".into();
+        req.caption = "明るく".into();
+        let (graph, _) = req
+            .build_comfy_workflow("両方", &refs, 10, "vd_both")
+            .unwrap();
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text_caption_reference");
+        assert_eq!(graph["gen_0"]["inputs"]["caption"], "明るく");
+
+        // both without caption -> text_reference
+        req.caption = "  ".into();
+        let (graph, _) = req
+            .build_comfy_workflow("参照のみ", &refs, 10, "vd_both")
+            .unwrap();
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text_reference");
+
+        // auto ignores references and caption
+        req.mode = "auto".into();
+        req.caption = "無視".into();
+        let (graph, _) = req
+            .build_comfy_workflow("おまかせ", &refs, 10, "vd_auto")
+            .unwrap();
+        assert_eq!(graph["gen_0"]["inputs"]["mode"], "text");
+        assert_eq!(graph["gen_0"]["inputs"]["caption"], "");
+        assert!(graph.get("ref_load").is_none(), "auto mode omits ref_load");
     }
 
     #[test]
-    fn blank_steps_take_the_model_default() {
+    fn blank_steps_take_the_model_default_and_comfy_model_names_strip_owner() {
         let mut req = request();
-        assert_eq!(req.engine_params("a")["num_steps"], 40);
+        let (g, _) = req.build_comfy_workflow("a", &[], 1, "p").unwrap();
+        assert_eq!(g["gen_0"]["inputs"]["steps"], 40);
+        assert_eq!(g["gen_0"]["inputs"]["model_name"], "Irodori-TTS-v4.1-Small");
+
         req.model = "Aratako/Irodori-TTS-v4.1-Small-MF".into();
-        assert_eq!(req.engine_params("a")["num_steps"], 4);
+        let (g, _) = req.build_comfy_workflow("a", &[], 1, "p").unwrap();
+        assert_eq!(g["gen_0"]["inputs"]["steps"], 4);
+        assert_eq!(
+            g["gen_0"]["inputs"]["model_name"],
+            "Irodori-TTS-v4.1-Small-MF"
+        );
+
         req.num_steps = Some(8);
-        assert_eq!(req.engine_params("a")["num_steps"], 8);
+        let (g, _) = req.build_comfy_workflow("a", &[], 1, "p").unwrap();
+        assert_eq!(g["gen_0"]["inputs"]["steps"], 8);
+
+        assert_eq!(
+            comfy_model_name("phasefield-audio/Irodori-TTS-v4.1-Anime"),
+            "Irodori-TTS-v4.1-Anime"
+        );
+        assert_eq!(
+            comfy_model_name("Aratako/Irodori-TTS-v4-Large-Quantized/int8-weight-only"),
+            "Irodori-TTS-v4-Large-Quantized/int8-weight-only"
+        );
+    }
+
+    #[test]
+    fn seed_and_seconds_parsing_validates_inputs() {
+        assert_eq!(parse_seed("", 123), Ok(123));
+        assert_eq!(parse_seed(" 42 ", 123), Ok(42));
+        assert!(parse_seed("-1", 123).is_err(), "negative seed rejected");
+        assert!(parse_seed("abc", 123).is_err(), "non-numeric seed rejected");
+
+        assert_eq!(parse_seconds(""), Ok(0.0));
+        assert_eq!(parse_seconds(" 5.5 "), Ok(5.5));
+        assert!(parse_seconds("-1").is_err(), "negative seconds rejected");
+        assert!(parse_seconds("31").is_err(), "seconds > 30 rejected");
+        assert!(parse_seconds("NaN").is_err(), "NaN seconds rejected");
+    }
+
+    #[test]
+    fn default_emoji_groups_cover_all_five_categories() {
+        let groups = default_emoji_groups();
+        let titles: Vec<_> = groups
+            .iter()
+            .map(|g| g["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "ポジティブ",
+                "ネガティブ",
+                "その他の感情",
+                "話し方・演出",
+                "息・口などの音",
+            ]
+        );
+        let total: usize = groups
+            .iter()
+            .map(|g| g["items"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(total, EMOJI_PALETTE.len());
     }
 
     #[test]
@@ -781,25 +1331,6 @@ mod tests {
         );
         assert_eq!(explicit.codec_device, "cuda");
         assert_eq!(explicit.codec_precision, "fp32");
-    }
-
-    #[test]
-    fn engine_params_drop_the_unused_caption() {
-        let mut req = request();
-        req.caption = "低い声".into();
-        req.reference_ids = vec![1];
-        for (mode, caption) in [
-            ("design", json!("低い声")),
-            ("clone", json!("")),
-            ("both", json!("低い声")),
-            ("auto", json!("")),
-        ] {
-            req.mode = mode.into();
-            let params = req.engine_params("いろどり");
-            assert_eq!(params["caption"], caption, "{mode}");
-            assert_eq!(params["text"], "いろどり");
-            assert_eq!(params["checkpoint"], MODELS[0].id);
-        }
     }
 
     #[test]

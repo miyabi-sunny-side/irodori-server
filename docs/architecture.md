@@ -1,100 +1,60 @@
 # 構成
 
-voice-desk は Rust (axum) のサーバーと Svelte 5 の画面、推論を担う外部 TTS エンジンでできています。
+voice-desk は Rust (axum) のサーバーと Svelte 5 の画面、外部 TTS バックエンドでできています。
 
 ```text
 ブラウザ ── HTTP ── voice-desk (Rust)
-                     ├─ <state>/voice-desk.sqlite3    生成の記録・話者・参照音声・台本・読み辞書
-                     ├─ data/audio/*.wav        生成した音声
-                     ├─ data/voices/*.wav       話者の参照音声 (WAV に変換した複製)
-                     ├─ data/references/*       アップロードした参照音声
-                     └─ HTTP (IRODORI_ENGINE_URL) ── 推論エンジン: .venv/bin/python irodori_engine.py
-                                                      └─ Irodori-TTS (固定 revision 89f9d8f) の _run_generation
+                     ├─ <state>/voice-desk.sqlite3    生成の記録・話者・参照音声・台本・キュー・読み辞書
+                     ├─ <state>/audio/*.wav           生成した音声
+                     ├─ <state>/voices/*.wav          話者の参照音声 (WAV に変換した複製)
+                     ├─ <state>/references/*          アップロードした参照音声
+                     ├─ ComfyUI HTTP/WS API (engines.irodori.url)
+                     │   └─ comfy-router / ComfyUI (ComfyUI-IrodoriTTS ノード群)
+                     └─ MioTTS HTTP API (engines.mio-tts.url、任意)
 ```
 
-推論エンジンは別のマシンで動かせます。家庭内では GPU のある homeserver のエンジンを、
-homeserver の本番サーバーと sandbox の開発用サーバーの両方が使います。
+## Irodori-TTS バックエンド (ComfyUI API)
 
-## 推論エンジン
+`IrodoriBackend`（`src/backend.rs`・`src/engine.rs`）は標準 ComfyUI HTTP/WebSocket API を話す純 Rust クライアントです。ComfyUI 本体と `comfy-router`（既定 `http://127.0.0.1:8187`）のどちらにもそのまま接続できます。
 
-推論エンジン `irodori_engine.py` は Python 標準ライブラリの `http.server` で動く HTTP サーバーです。
-モデルはエンジンの中に常駐し、2 回目以降の生成は読み込みを省きます。契約は [api.md](api.md#推論エンジン) にあります。
-
-- エンジンは `ThreadingHTTPServer` で待ち受け、生成 (`/generate`) は 1 件ずつ順に処理します。複数のサーバーから同時に呼ばれても、
-  GPU とモデルは 1 つのまま順番待ちになります。`COMFY_ROUTER_URL` が設定されている場合は、生成の開始前に `comfy-router` から GPU リースを取得し、完了後に解放します（リース待ちの間も `/unload` は即応答でき、デッドロックしません）。
-- 生成が終わって `IRODORI_IDLE_UNLOAD_SECONDS` (既定 60 秒、`0` で毎回即解放、`off` で無効) の間アイドルが続くと、保持しているモデルを自動で解放して VRAM を返還します。
-- 境界にファイルパスを通しません。参照音声は要求に、生成した WAV は応答に base64 で載せます。
-  エンジンは受け取った音声と生成物を要求ごとの一時ディレクトリに置き、応答前に消します。
-  一時ファイル名はエンジンが決め、拡張子は英小文字と数字の 8 文字までに限ります。
-- 要求の処理中にエンジンの標準出力・標準エラーへ出たもの (upstream のログ、例外の trace) を
-  `engine_log` として応答に載せ、エンジンの標準エラーにも残します。サーバーは受け取った
-  `engine_log` を自分のログへ書くため、開発用サーバーはエンジンのマシンのログを見ずに推論の経過と失敗を読めます。
-- サーバーはエンジンを起動・再起動しません。エンジンの再起動は systemd と開発担当が持ちます。
-  エンジンに届かない要求は `503`、応答の途中で接続が切れた要求は `502` として返します。
-  生成はモデルの取得を含めて長くかかるため、サーバーは応答待ちを打ち切りません (接続の確立だけ 5 秒で諦めます)。
-- エンジンは `_run_generation` を呼んで WAV を返すだけです。辞書の置換・話速・末尾の無音・記録・最終ファイルはサーバーが持ち、
-  SQLite と `data/` へ書くのはサーバーだけです。
-- upstream `89f9d8f` の `_run_generation` は MeanFlow (MF) と v4-Large を扱えます。計算回数を空欄にすると MF は 4 回で、
-  CFG と Sway を無視します。量子化版は `repo/subfolder` の checkpoint 名で取得します。
-  EasyIrodoriTTS v2.0 は `inference_runtime` を直接呼びますが、ここでは `_run_generation` の境界を保ちました。
-- モデルの性質 (計算回数の標準・MF か・量子化か・必要な GPU) は `src/generation.rs` の `MODELS` だけが持ち、
-  `/api/info` で画面へ渡します。量子化版は cuda・bf16 で動かし、INT4 は compute capability 8.0 以上を要します
-  (エンジンの `/info` が `cuda_capability` を返します)。
-- ブラウザを閉じても生成は最後まで進み、記録されます。
-- 推論エンジンが保持するモデルは 1 つです。モデル・機器・精度の組が変わると読み直します。
-  機器と精度は空欄ならエンジンの先頭の選択肢 (bf16 を扱える機器では bf16) を使い、交互に使っても読み直さないようにしています。
-  話者ごとにモデルが違う台本は、話者が変わるたびにモデルを読み直します。
-- torch.compile は使いません。RTX 3060 の実測では `dynamic=True` はコンパイルに失敗し、
-  `dynamic=False` は初回 145 秒、文章の長さが変わるたびに 20〜36 秒の再コンパイルがかかりました。
+- 能力確認は `GET /object_info/IrodoriTTSGenerate` と `GET /system_stats` から利用可能な機器（`cuda` / `cpu`）・精度（`bf16` / `fp32`）・GPU 世代を取得します。モデル定義（`src/generation.rs` の `MODELS`）と絵文字パレット（`EMOJI_PALETTE`）は Rust 側が保持しているため、起動直後から画面の一覧・入力補助が欠けません。
+- `clone`・`both` モードでは参照音声ファイルを `POST /upload/image`（`type=input`、`subfolder=irodori_references`、`overwrite=true`）で内容ハッシュ名のファイルとして配置し、`IrodoriTTSLoadReferenceAudios` ノードへ順序どおりに渡します。複数ファイルの参照にも対応します。
+- `GenerateRequest::build_comfy_workflow` が 1 回の `POST /prompt`（正規形 UUID v4 の `prompt_id` と `client_id`）に、候補数分の `IrodoriTTSGenerate` と `IrodoriTTSSaveAudio`（WAV 16-bit）ペアをまとめて投入します。候補 `i` は `base_seed + i` を使い、同一プロンプト内でロード済みモデルを再利用します。`mode` は `auto` → `text`、`design` → `text_caption`（caption 空欄時は `text`）、`clone` → `text_reference`、`both` → `text_caption_reference`（caption 空欄時は `text_reference`）に対応します。
+- 完了待ちは `/ws?clientId=<uuid>` へ接続できる場合に WebSocket イベント（`executing` / `execution_success` / `execution_error` / `execution_interrupted`）と `/history/{prompt_id}` ポーリングを併用します。`comfy-router` など `/ws` を持たない経路では即座に `/history/{prompt_id}` と `/queue` 監視へ切り替わります。完了後、`outputs[save_i].audio[0]` を `GET /view` で取得します。
+- 実行中テイクがキャンセルされたときは、進行中のフューチャーがドロップされると `PromptInterruptGuard` が自動で `POST /queue`（削除）と `POST /interrupt`（`{"prompt_id": ...}`）を送ります。`POST /api/unload` は `POST /free`（`{"unload_models": true, "free_memory": true}`）を送ります。
+- ComfyUI へ接続できない場合や `IrodoriTTSGenerate` ノードが無い場合は `503`、実行エラーや途中切断は `502`（`log` に例外トレースや詳細を添付）として返します。
+- 読み辞書の置換・話速・末尾の無音・SQLite 記録・最終 WAV 保存はすべて voice-desk サーバーが持ちます。ブラウザを閉じても生成は最後まで進み、記録されます。
 
 ## 記録とファイルの整合
 
-生成では、推論エンジンから受け取った WAV を `data/tmp/<batch>/` に一時名で書き、そのまま仕上げます。
-話速や末尾の無音を変える場合は ffmpeg の `atempo`・`apad` で一時ファイルに書き出します。
-仕上がった WAV を `data/audio/<batch>_<候補番号>.wav` へ移し、その後に全候補の記録を 1 つのトランザクションで確定します。
-記録に失敗したら移したファイルを消します。`data/tmp/<batch>/` は成否にかかわらず消します。
+生成では、バックエンドから受け取った WAV を `<state>/tmp/<batch>/` に一時名で書き、話速や末尾の無音を変える場合は `ffmpeg` の `atempo`・`apad` で一時ファイルに書き出します。
+仕上がった WAV を `<state>/audio/<batch>_<候補番号>.wav` へ移し、その後に全候補の記録を 1 つのトランザクションで確定します。
+記録に失敗したら移したファイルを消します。`<state>/tmp/<batch>/` は成否にかかわらず消します。
 
-削除では、先に記録を消してからファイルを消します。
-ファイルを消せなかった場合は `file_errors` に残し、履歴の画面に表示します。
+削除では、先に記録を消してからファイルを消します。ファイルを消せなかった場合は `file_errors` に残し、履歴の画面に表示します。
 
-## 話者と台本
+## 話者・キュー・台本
 
-話者 (`voices` テーブル) は名前・モデル・話し方・参照音声の組で、名前だけを `revision` 付きで変えられます。
-参照音声は登録時に ffmpeg で WAV に変換して `data/voices/` へ複製し、長さ (1〜120 秒) を WAV の見出しから測ります。
-削除は印を付けて一覧から外すだけで、参照音声は消しません。処理待ちの生成がその音声を使えるようにするためです。
+話者（`voices` テーブル）は名前・エンジン・モデル・話し方・プリセット・参照音声の組で、名前だけを `revision` 付きで変えられます。
+参照音声は登録時に `ffmpeg` で WAV に変換して `<state>/voices/` へ複製し、長さ（1〜120 秒）を WAV のヘッダーから測ります。削除は印を付けて一覧から外すだけで、参照音声ファイルは残します。
 
-台本は `script` テーブルの 1 行に JSON で保存し、`revision` で他の画面との衝突を検出します。
-各カードの最新の音声は `script_results` (カード ID・生成 ID・作ったときの入力の署名・失敗の理由) に分けて持ち、
-編集の保存で音声の記録を上書きしないようにしています。カードの状態は、署名と今の入力の比較から読み出すたびに求めます。
+非同期ジョブと複数テイク（`jobs` / `takes` テーブル）はバックグラウンドのキューワーカーが 1 件ずつ実行し、`/api/hold` の一時停止と `POST /api/speech` との排他制御を SQLite と GPU ゲートで調停します。サーバー再起動時に `running` のまま残っていたテイクは自動で `queued` へ戻します。
 
-台本の生成はサーバーのタスクで 1 件ずつ進めます。開始時に各カードの生成要求と署名を固定し、
-カードごとに通常の生成と同じ経路 (生成履歴にも記録) で作ります。進み具合はメモリにだけ置き、
-サーバーを再起動すると止まります (作った音声は残ります)。つなげた WAV は ffmpeg の `concat`、ZIP は無圧縮で作ります。
+台本は単一台本（`script` テーブル）およびラベルごとの複数台本（`scripts` テーブル）を `revision` 付きで保存します。結合 WAV は `ffmpeg` の `concat`、ZIP は無圧縮で作ります。
 
 ## データベースの移行
 
-`PRAGMA user_version` で版を判定し、起動時に順に移行します。
-
-- 4 (EasyIrodoriTTS v2.0 の取り込み): `voices`・`script`・`script_results` を作り、`generations.voice_id` を足します。
-  キャラクター名の付いたお手本 (`references_audio.character`) は、1 件ずつ同じ名前の話者にします。
-  元の生成が残っていればそのモデルと話し方 (声の作り方が design・both のときの caption)、
-  無ければ標準モデルと空の話し方です。参照音声のファイルはそのまま話者が使い、お手本の行は消します。
-  アップロードしただけの参照音声と生成履歴は残します。
+`PRAGMA user_version` でスキーマバージョンを判定し、起動時に順に移行します。`irodori.sqlite3` がある環境では初回起動時に `voice-desk.sqlite3` へ移行します。
 
 ## 読み辞書
 
-読み辞書は SQLite の `dictionary` テーブルにあります。
-データベースを新しく作るときだけ、Gradio 版の `config/reading_dictionary.json` を取り込みます。
-元の JSON は変更・削除しません。取り込んだ後に辞書を空にしても、再び取り込むことはありません。
+読み辞書は SQLite の `dictionary` テーブルにあります。データベースを新しく作るときだけ `config/reading_dictionary.json` があれば取り込みます。元の JSON は変更しません。
 
 ## 公開範囲
 
-家庭内 LAN での利用 (level-1) を前提とし、サーバーにも推論エンジンにも認証はありません。アプリは次を守ります。
+家庭内 LAN での利用（level-1）を前提とし、サーバーにも接続先エンジンにも認証はありません。アプリは次を守ります。
 
-- 外部コマンド (ffmpeg) は引数の配列で呼び、shell を通しません。
+- 外部コマンド（`ffmpeg`）は引数の配列で呼び、shell を通しません。
 - 保存するファイル名はサーバーが決めます。アップロード時のファイル名は表示にだけ使います。
 - 参照音声は拡張子を限定し、50MB までにします。
 - SQL はすべてパラメーターで渡します。
-
-LoRA フォルダの指定は Gradio 版と同じく推論エンジンへそのまま渡し、エンジンのマシン上のパスとして扱います。
-LAN 内の利用者を信頼する前提による判断で、公開範囲を広げるときに見直します。

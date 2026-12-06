@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/mock_comfyui.rs"]
+mod mock_comfyui;
+
 use std::{
-    io::{BufRead, Read, Write},
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -9,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mock_comfyui::MockComfyUi;
 use serde_json::Value;
 
 struct Server(
@@ -20,38 +24,6 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-    }
-}
-
-struct StubEngine {
-    child: Child,
-    url: String,
-}
-
-impl StubEngine {
-    fn start() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut child = Command::new("python3")
-            .arg(root.join("tests/support/stub_engine.py"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("python3 runs stub_engine.py");
-        let mut port = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut port)
-            .unwrap();
-        Self {
-            child,
-            url: format!("http://127.0.0.1:{}", port.trim()),
-        }
-    }
-}
-
-impl Drop for StubEngine {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -235,9 +207,9 @@ fn seed_legacy_state(state_dir: &Path, work_dir: &Path) {
     .unwrap();
 }
 
-#[test]
-fn migrates_legacy_irodori_database_and_preserves_video_desk_http_contract() {
-    let stub = StubEngine::start();
+#[tokio::test]
+async fn migrates_legacy_irodori_database_and_preserves_video_desk_http_contract() {
+    let stub = MockComfyUi::start().await;
     let port = free_port();
     let (mut cmd, dir) = command();
     let state_dir = dir.path().join("migrated-state");
@@ -248,7 +220,7 @@ fn migrates_legacy_irodori_database_and_preserves_video_desk_http_contract() {
         &config_path,
         format!(
             "port: {port}\nengines:\n  irodori:\n    url: {}\n",
-            stub.url
+            stub.url()
         ),
     )
     .unwrap();
@@ -267,10 +239,7 @@ fn migrates_legacy_irodori_database_and_preserves_video_desk_http_contract() {
     );
     wait_ready(&mut server, port);
 
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(assert_video_desk_contract(&format!(
-        "http://127.0.0.1:{port}"
-    )));
+    assert_video_desk_contract(&format!("http://127.0.0.1:{port}")).await;
 }
 
 async fn assert_video_desk_contract(base: &str) {

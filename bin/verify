@@ -20,8 +20,6 @@ KEEP = 32
 LOCK = ["client/package.json", "client/package-lock.json"]
 CLIENT = ["client", "Cargo.toml"]
 RUST = ["src", "tests", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
-PYTHON = ["irodori_engine.py", "tests/engine_test.py"]
-SHELL = ["irodori.sh", "tests/launcher_test.sh"]
 BROWSER = ["bin/browser"]
 
 NPM = ["npm", "--prefix", "client"]
@@ -35,8 +33,6 @@ STAGES = {
     "design": (NPM + ["run", "lint:design"], ["deps"], LOCK + ["DESIGN.md"], True),
     "build": (NPM + ["run", "build"], ["deps"], CLIENT, True),
     "fmt": (["cargo", "fmt", "--check"], [], RUST, True),
-    "python": (["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "*_test.py"], [], PYTHON, True),
-    "shell": (["bash", "-c", "shellcheck irodori.sh tests/launcher_test.sh && bash tests/launcher_test.sh"], [], SHELL, True),
     "compile": (["cargo", "test", "--locked", "--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
     "unit-rust": (["cargo", "test", "--locked", "--lib", "--bins"], ["compile"], RUST, True),

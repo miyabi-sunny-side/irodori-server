@@ -104,7 +104,7 @@ pub trait TtsBackend: Send + Sync {
     fn unload(&self) -> BoxFuture<'_, Result<Value, BackendError>>;
 }
 
-/// Irodori-TTS HTTP inference backend (`irodori_engine.py`).
+/// Irodori-TTS backend via `ComfyUI` (`comfy-router`) HTTP/WebSocket API.
 pub struct IrodoriBackend {
     engine: Arc<Engine>,
 }
@@ -151,7 +151,7 @@ impl TtsBackend for IrodoriBackend {
                 })
                 .collect();
             let default_model = models.first().map(|m| m.id.clone());
-            match self.engine.call("info", &json!({})).await {
+            match self.engine.probe_runtime().await {
                 Ok(_) => EngineStatus {
                     id: ENGINE_IRODORI.to_owned(),
                     label: self.label().to_owned(),
@@ -185,54 +185,72 @@ impl TtsBackend for IrodoriBackend {
         req: &'a SynthRequest,
     ) -> BoxFuture<'a, Result<SynthResult, BackendError>> {
         Box::pin(async move {
-            let mut sent = Vec::with_capacity(req.references.len());
-            for path in &req.references {
-                let format = path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .unwrap_or_default();
-                let bytes = tokio::fs::read(path)
-                    .await
-                    .map_err(|e| BackendError::BadRequest(format!("参照音声を読めません: {e}")))?;
-                sent.push(json!({"format": format, "data": BASE64.encode(bytes)}));
+            let fallback_seed =
+                u64::try_from(uuid::Uuid::new_v4().as_u128() & 0x001f_ffff_ffff_ffff).unwrap_or(0);
+            let base_seed = crate::generation::parse_seed(&req.irodori.seed, fallback_seed)
+                .map_err(BackendError::BadRequest)?;
+
+            let mut uploaded_refs = Vec::new();
+            if req.irodori.uses_references() {
+                uploaded_refs.reserve(req.references.len());
+                for path in &req.references {
+                    let extension = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("wav");
+                    let bytes = tokio::fs::read(path).await.map_err(|e| {
+                        BackendError::BadRequest(format!("参照音声を読めません: {e}"))
+                    })?;
+                    let uploaded = self
+                        .engine
+                        .upload_reference(bytes, extension)
+                        .await
+                        .map_err(map_irodori_error)?;
+                    uploaded_refs.push(uploaded);
+                }
             }
-            let reply = self
+
+            let output_prefix = format!("vd_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            let (workflow, save_ids) = req
+                .irodori
+                .build_comfy_workflow(&req.text_applied, &uploaded_refs, base_seed, &output_prefix)
+                .map_err(BackendError::BadRequest)?;
+            let comfy_mode = req
+                .irodori
+                .resolve_comfy_mode(!uploaded_refs.is_empty())
+                .unwrap_or("text");
+            let comfy_model = crate::generation::comfy_model_name(&req.irodori.model);
+            let steps = req
+                .irodori
+                .num_steps
+                .or_else(|| crate::generation::find_model(&req.irodori.model).map(|m| m.steps))
+                .unwrap_or(40);
+
+            let executed = self
                 .engine
-                .call(
-                    "generate",
-                    &json!({
-                        "params": req.irodori.engine_params(&req.text_applied),
-                        "references": sent
-                    }),
-                )
+                .execute_workflow(&workflow, &save_ids)
                 .await
                 .map_err(map_irodori_error)?;
-            let mut wavs = Vec::new();
-            for wav in reply["wavs"].as_array().into_iter().flatten() {
-                let decoded = BASE64
-                    .decode(wav.as_str().unwrap_or_default())
-                    .map_err(|e| BackendError::Upstream {
-                        message: format!("音声データのデコードに失敗しました: {e}"),
-                        log: None,
-                    })?;
-                wavs.push(decoded);
-            }
+
+            let log = format!(
+                "ComfyUI prompt_id: {}\nmodel: {} ({comfy_model})\nmode: {comfy_mode}\nseed: {base_seed}\nsteps: {steps}\ntext: {}\nreferences: {}",
+                executed.prompt_id,
+                req.irodori.model,
+                req.text_applied,
+                serde_json::to_string(&uploaded_refs).unwrap_or_else(|_| "[]".to_owned()),
+            );
+
             Ok(SynthResult {
-                wavs,
-                seed: reply["seed"].as_str().map(str::to_owned),
+                wavs: executed.wavs,
+                seed: Some(base_seed.to_string()),
                 model: req.irodori.model.clone(),
-                log: reply["log"].as_str().unwrap_or_default().to_owned(),
+                log,
             })
         })
     }
 
     fn unload(&self) -> BoxFuture<'_, Result<Value, BackendError>> {
-        Box::pin(async {
-            self.engine
-                .call("unload", &json!({}))
-                .await
-                .map_err(map_irodori_error)
-        })
+        Box::pin(async { self.engine.free().await.map_err(map_irodori_error) })
     }
 }
 
@@ -247,7 +265,7 @@ fn map_irodori_error(error: EngineError) -> BackendError {
             log: Some(trace),
         },
         EngineError::Died(detail) => BackendError::Upstream {
-            message: "推論プロセスとの通信が途中で切れました。サーバーのログを確認して、もう一度お試しください。".to_owned(),
+            message: "ComfyUI との通信が途中で切れました。サーバーのログを確認して、もう一度お試しください。".to_owned(),
             log: Some(detail),
         },
         EngineError::Unavailable(detail) => BackendError::Unavailable(detail),

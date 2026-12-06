@@ -194,27 +194,14 @@ impl AppState {
     async fn runtime(&self) -> Result<(Runtime, Vec<Value>), AppError> {
         let mut info = self.0.info.lock().await;
         if info.is_none() {
-            let reply = self
-                .0
-                .engine
-                .call("info", &json!({}))
-                .await
-                .map_err(|error| {
-                    tracing::error!(?error, "inference engine info failed");
-                    AppError::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "推論プロセスを起動できません。サーバーのログを確認してください。",
-                    )
-                })?;
-            let mut runtime: Runtime = serde_json::from_value(reply.clone()).map_err(|_| {
+            let runtime = self.0.engine.probe_runtime().await.map_err(|error| {
+                tracing::error!(?error, "ComfyUI IrodoriTTS probe failed");
                 AppError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "推論プロセスの応答を読めません。",
+                    "推論プロセスを起動できません。サーバーのログを確認してください。",
                 )
             })?;
-            generation::prefer_bf16(&mut runtime);
-            let emojis = reply["emojis"].as_array().cloned().unwrap_or_default();
-            *info = Some((runtime, generation::emoji_groups(&emojis)));
+            *info = Some((runtime, generation::default_emoji_groups()));
         }
         Ok(info.clone().expect("filled above"))
     }
@@ -456,7 +443,7 @@ async fn info(State(state): State<AppState>) -> ApiResult<Json<Value>> {
                 cuda_capability: None,
                 max_candidates: 32,
             },
-            Vec::new(),
+            generation::default_emoji_groups(),
         )
     });
     let modes: Vec<Value> = MODES
