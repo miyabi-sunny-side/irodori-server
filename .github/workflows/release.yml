@@ -68,6 +68,11 @@ jobs:
           sha256sum voice-desk-linux-x86_64.tar.gz > voice-desk-linux-x86_64.tar.gz.sha256
           cat voice-desk-linux-x86_64.tar.gz.sha256
           sha256sum -c voice-desk-linux-x86_64.tar.gz.sha256
+          cp target/release/voice-desk-miotts dist/voice-desk-miotts
+          tar -C dist -czf voice-desk-miotts-linux-x86_64.tar.gz voice-desk-miotts
+          sha256sum voice-desk-miotts-linux-x86_64.tar.gz > voice-desk-miotts-linux-x86_64.tar.gz.sha256
+          cat voice-desk-miotts-linux-x86_64.tar.gz.sha256
+          sha256sum -c voice-desk-miotts-linux-x86_64.tar.gz.sha256
 
       - name: Upload workflow artifact
         if: github.event_name == 'workflow_dispatch'
@@ -77,6 +82,8 @@ jobs:
           path: |
             voice-desk-linux-x86_64.tar.gz
             voice-desk-linux-x86_64.tar.gz.sha256
+            voice-desk-miotts-linux-x86_64.tar.gz
+            voice-desk-miotts-linux-x86_64.tar.gz.sha256
 
       - name: Create GitHub Release
         if: github.event_name == 'push'
@@ -85,4 +92,6 @@ jobs:
           files: |
             voice-desk-linux-x86_64.tar.gz
             voice-desk-linux-x86_64.tar.gz.sha256
+            voice-desk-miotts-linux-x86_64.tar.gz
+            voice-desk-miotts-linux-x86_64.tar.gz.sha256
           generate_release_notes: true

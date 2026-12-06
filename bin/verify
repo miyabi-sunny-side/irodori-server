@@ -19,7 +19,7 @@ KEEP = 32
 
 LOCK = ["client/package.json", "client/package-lock.json"]
 CLIENT = ["client", "Cargo.toml"]
-RUST = ["src", "tests", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
+RUST = ["src", "tests", "crates", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
 BROWSER = ["bin/browser"]
 
 NPM = ["npm", "--prefix", "client"]

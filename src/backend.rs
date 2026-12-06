@@ -272,7 +272,7 @@ fn map_irodori_error(error: EngineError) -> BackendError {
     }
 }
 
-/// `MioTTS` HTTP backend (`mio_tts_app.py`).
+/// `MioTTS` HTTP backend (`voice-desk-miotts`).
 #[derive(Clone)]
 pub struct MioTtsBackend {
     url: String,

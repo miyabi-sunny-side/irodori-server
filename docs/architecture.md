@@ -25,6 +25,15 @@ voice-desk は Rust (axum) のサーバーと Svelte 5 の画面、外部 TTS �
 - ComfyUI へ接続できない場合や `IrodoriTTSGenerate` ノードが無い場合は `503`、実行エラーや途中切断は `502`（`log` に例外トレースや詳細を添付）として返します。
 - 読み辞書の置換・話速・末尾の無音・SQLite 記録・最終 WAV 保存はすべて voice-desk サーバーが持ちます。ブラウザを閉じても生成は最後まで進み、記録されます。
 
+## MioTTS 推論エンジン（`voice-desk-miotts` + `voice-desk-miotts-worker`）
+
+MioTTS バックエンドは常駐 HTTP 監督（`voice-desk-miotts`・CUDA 非依存）と短命の `candle` 推論ワーカー子プロセス（`voice-desk-miotts-worker`・CUDA は `--features cuda` で隔離）、および外部 `llama-server`（OpenAI 互換 API）の 3 プロセスで構成されます。
+
+- 監督プロセスが `GET /health`・`GET /v1/models`・`GET /v1/presets`・`POST /v1/presets`・`DELETE /v1/presets/{id}`・`POST /v1/tts`・`POST /v1/tts/file`・`POST /unload` を提供し、言語判定・日本語正規化・`<|s_N|>` トークン抽出・44.1 kHz WAV エンコード・参照音声デコード（Symphonia / Rubato、非対応形式のみ短命 `ffmpeg` パイプ）と `comfy-router` GPU リースの取得・更新・解放を担います。
+- 推論ワーカーは標準入出力の NDJSON で監督と通信し、`Aratako/MioCodec-25Hz-44.1kHz-v2` の `WaveDecoder`（FSQ・RoPE + AdaLN-Zero Transformer・SnakeBeta UpSampler・iSTFTHead）および参照音声の話者埋め込み抽出（`WavLM Base Plus` 1〜2 層 + `GlobalEncoder` → 128 次元ベクトル）を遅延ロードで実行します。
+- 連続ジョブは `MIOTTS_IDLE_UNLOAD_SECONDS`（既定 60 秒、`0` で即終了）の間だけワーカーを再利用し、アイドル満了・`POST /unload`・OOM・終了時にワーカーを終了・回収して VRAM 0 MiB・ワーカー RAM 0 B へ戻します。
+- 話者プリセットは `.safetensors`（128 次元 `F32` テンソル `global_embedding`）で保存し、`voice-desk-miotts migrate-presets` で既存 `.pt` ファイルから変換できます。既定プリセット（`en_female`・`en_male`・`jp_female`・`jp_male`）の上書き・削除は拒否します。
+
 ## 記録とファイルの整合
 
 生成では、バックエンドから受け取った WAV を `<state>/tmp/<batch>/` に一時名で書き、話速や末尾の無音を変える場合は `ffmpeg` の `atempo`・`apad` で一時ファイルに書き出します。
